@@ -68,28 +68,49 @@ def message_text(content) -> str:
     return str(content).strip()
 
 
+def _post_chat(store, text: str, attachments=None) -> bool:
+    try:
+        sent = store.add_message("mind", text or "", attachments or [])
+    except Exception as e:
+        log("Could not deliver reply:", e)
+        return False
+    store.bump("replies")
+    n_files = len(sent.get("attachments") or [])
+    log(
+        f"💬 sent #{sent.get('id')}: {(sent.get('text') or '')[:100]}"
+        + (f" [{n_files} file(s)]" if n_files else "")
+    )
+    return True
+
+
+def final_reply_text(reply: str, already: str, has_files: bool) -> str | None:
+    """Text to post after the tool loop.
+
+    None means the chat already has this text and there is nothing to add.
+    An empty string posts attachments only.
+    """
+    reply = (reply or "").strip()
+    already = (already or "").strip()
+    if reply and reply == already:
+        return "" if has_files else None
+    if reply or has_files:
+        return reply
+    return None
+
+
 def _state_text(value) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
-def build_notes(
-    store,
-    *,
-    human_name: str,
-    session_seconds: float,
-    total_uptime: float,
-    earlier: bool,
-    unseen_omitted: int,
-) -> str:
+def build_notes(store, *, human_name: str) -> str:
+    """Standing notes. These stay at the front of the prompt so the prefix cache can hold.
+
+    Anything that changes on a tick belongs in build_status, after the chat.
+    """
     username = store.username
     parts = [
         f"Your name: {username}",
         f"Human: {human_name}",
-        prompt_clock_line(),
-        (
-            f"Uptime: {format_duration(session_seconds)} this run, "
-            f"{format_duration(total_uptime)} total."
-        ),
     ]
     workspace = getattr(store, "tool_calls_dir", None)
     if workspace:
@@ -108,6 +129,28 @@ def build_notes(
         parts.append(f"Goals:\n{goals}")
     if next_steps:
         parts.append(f"Next steps:\n{next_steps}")
+    memory = store.get_memory_index()
+    if memory:
+        parts.append("Durable memory:\n" + memory)
+    return "\n".join(parts)
+
+
+def build_status(
+    store,
+    *,
+    session_seconds: float,
+    total_uptime: float,
+    earlier: bool,
+    unseen_omitted: int,
+) -> str:
+    """Clock and other per-tick lines. Placed after the chat."""
+    parts = [
+        prompt_clock_line(),
+        (
+            f"Uptime: {format_duration(session_seconds)} this run, "
+            f"{format_duration(total_uptime)} total."
+        ),
+    ]
     wake_reason = _state_text(store.get_state("wake_reason"))
     if wake_reason:
         parts.append(f"Why this loop started: {wake_reason}")
@@ -124,9 +167,6 @@ def build_notes(
             when = format_local(o.get("ts") or "")
             label = f"[{when}] " if when else ""
             parts.append(f"  • {label}{o.get('note', '')}")
-    memory = store.get_memory_index()
-    if memory:
-        parts.append("Durable memory:\n" + memory)
     if earlier:
         parts.append("Earlier messages exist beyond this prompt. read_chat pages them.")
     if unseen_omitted > 0:
@@ -272,9 +312,9 @@ def _run_think_loop(store, system_prompt: str, *, human_name: str, session_secon
         reason = _state_text(store.get_state("wake_reason")) or "Scheduled wake"
         wake_line = runtime_wake_line(reason)
 
-    notes = build_notes(
+    notes = build_notes(store, human_name=human_name)
+    status = build_status(
         store,
-        human_name=human_name,
         session_seconds=session_seconds,
         total_uptime=total_uptime,
         earlier=earlier,
@@ -287,6 +327,7 @@ def _run_think_loop(store, system_prompt: str, *, human_name: str, session_secon
         unseen_ids=unseen_ids,
         human_name=human_name,
         wake_line=wake_line,
+        status=status,
     )
 
     brave_key = store.get_config("brave_api_key") or ""
@@ -305,6 +346,8 @@ def _run_think_loop(store, system_prompt: str, *, human_name: str, session_secon
     hit_step_limit = False
     used: list[str] = []
     reply = ""
+    delivered = ""
+    posted = False
 
     while turn < _GLOBAL_TURN_LIMIT:
         turn += 1
@@ -335,8 +378,9 @@ def _run_think_loop(store, system_prompt: str, *, human_name: str, session_secon
             messages.append(msg)
             if msg.get("tool_calls"):
                 aside = message_text(msg.get("content"))
-                if aside:
-                    log(f"  (aside, not delivered): {aside[:120]}")
+                if aside and _post_chat(store, aside):
+                    posted = True
+                    delivered = aside
                 for tc in msg.get("tool_calls", []):
                     fn = tc.get("function", {})
                     name = fn.get("name", "tool")
@@ -379,20 +423,10 @@ def _run_think_loop(store, system_prompt: str, *, human_name: str, session_secon
         hit_step_limit = True
         log(f"🧠 step limit ({_GLOBAL_TURN_LIMIT}) reached")
 
-    posted = False
-    if llm_ok and (reply or ctx.outgoing):
-        try:
-            sent = store.add_message("mind", reply, ctx.outgoing)
-            posted = True
-            store.bump("replies")
-            n_img = len(sent.get("attachments") or [])
-            log(
-                f"💬 sent #{sent.get('id')}: {(sent.get('text') or '')[:100]}"
-                + (f" [{n_img} file(s)]" if n_img else "")
-            )
-        except Exception as e:
-            log("Could not deliver reply:", e)
-    elif llm_ok:
+    final = final_reply_text(reply, delivered, bool(ctx.outgoing)) if llm_ok else None
+    if final is not None and _post_chat(store, final, ctx.outgoing):
+        posted = True
+    elif llm_ok and not posted:
         log("🧠 no reply this loop")
 
     if llm_ok:

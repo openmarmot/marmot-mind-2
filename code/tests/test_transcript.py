@@ -91,6 +91,43 @@ class TranscriptTests(unittest.TestCase):
         self.assertIn(local.tzname() or "local", text)
         self.assertIn("look at this", text)
 
+    def test_status_sits_after_the_chat_and_before_a_new_message(self):
+        transcript = [
+            _msg(1, "human", "hi"),
+            _msg(2, "mind", "hello"),
+            _msg(3, "human", "one more thing"),
+        ]
+        messages = build_llm_messages(
+            system_prompt="You are a mind.",
+            notes="Your name: ada\nGoals:\nKeep the watch.",
+            transcript=transcript,
+            unseen_ids={3},
+            human_name="Andrew",
+            wake_line=None,
+            status="Current time: 2026-11-28 13:00:00 MST (UTC-7).",
+        )
+        self.assertIn("Your name: ada", messages[0]["content"])
+        self.assertNotIn("Current time:", messages[0]["content"])
+        self.assertIn("hello", messages[2]["content"])
+        self.assertTrue(messages[3]["content"].startswith("Current time:"))
+        self.assertIn("one more thing", messages[4]["content"])
+        self.assertEqual(messages[-1]["role"], "user")
+
+    def test_status_is_before_the_runtime_line(self):
+        messages = build_llm_messages(
+            system_prompt="You are a mind.",
+            notes="Your name: ada",
+            transcript=[_msg(3, "mind", "on it")],
+            unseen_ids=set(),
+            human_name="Andrew",
+            wake_line=runtime_wake_line("scheduled: check the build"),
+            status="Current time: 2026-11-28 13:00:00 MST (UTC-7).\nUptime: 1h 2m this run, 2d 1h total.",
+        )
+        self.assertNotIn("Current time:", messages[0]["content"])
+        self.assertTrue(messages[-2]["content"].startswith("Current time:"))
+        self.assertIn("Uptime:", messages[-2]["content"])
+        self.assertTrue(messages[-1]["content"].startswith("[runtime "))
+
     def test_runtime_line_only_when_nobody_wrote(self):
         human = _msg(4, "human", "status?")
         messages = build_llm_messages(

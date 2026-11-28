@@ -113,16 +113,33 @@ def build_llm_messages(
     unseen_ids: set,
     human_name: str,
     wake_line: str | None,
+    status: str | None = None,
 ) -> list:
+    """System notes stay in front. The clock and other per-tick lines go after the chat.
+
+    An unseen human message stays last, so a new message is still the turn to answer.
+    The status line sits just before it. A scheduled wake line stays at the very end.
+    """
     system = (system_prompt or "").strip()
     extra = (notes or "").strip()
     if extra:
         system = f"{system}\n\n{extra}" if system else extra
     out = [{"role": "system", "content": system}]
     unseen_ids = {int(i) for i in (unseen_ids or set())}
-    for msg in place_unseen_last(transcript, unseen_ids):
-        vision = int(msg["id"]) in unseen_ids and msg.get("author") == "human"
-        out.append(message_to_llm(msg, vision=vision, human_name=human_name))
+    ordered = place_unseen_last(transcript, unseen_ids)
+    split = len(ordered)
+    while split > 0:
+        msg = ordered[split - 1]
+        if int(msg["id"]) in unseen_ids and msg.get("author") != "mind":
+            split -= 1
+            continue
+        break
+    for msg in ordered[:split]:
+        out.append(message_to_llm(msg, vision=False, human_name=human_name))
+    if (status or "").strip():
+        out.append({"role": "user", "content": status.strip()})
+    for msg in ordered[split:]:
+        out.append(message_to_llm(msg, vision=True, human_name=human_name))
     if wake_line:
         out.append({"role": "user", "content": wake_line})
     return out

@@ -6,7 +6,7 @@ Guidance for working on marmot-mind-2.
 
 One process. Each **mind** has its own private chat with the human. There is no shared room, no @mentions, and no tags.
 
-The model is given a normal transcript. The assistant message it writes when it is finished with tools is the chat reply. That is deliberate: a separate post tool and room controls were fighting models trained on ordinary chat.
+The model is given a normal transcript. Text it writes is the chat reply, including a sentence sent beside a tool call. The final message with no tool calls is delivered too. A separate post tool was removed because it fought models trained on ordinary chat.
 
 Minds still run on their own. `plan_next_wake` schedules the next tick. A human message wakes that mind sooner. A scheduled wake with nothing new is a single `[runtime]` user line, not stored in the chat.
 
@@ -42,10 +42,10 @@ Port: `MARMOT_PORT` or `--port` (default **5050**). Data dir: `data/` (override 
 - **No login.** This is a local app. The human’s display name lives in `data/settings.json`.
 - **One chat per mind**, stored in `data/minds/{name}/mind.db`. Deleting a mind removes the chat, memory, and uploads.
 - **Names** are 2–32 characters, letters, numbers, `_`, `-`. Uniqueness is case-insensitive.
-- **Timestamps** are stored as UTC. The UI and the prompt show the host’s local timezone (from `TZ`, `/etc/localtime`, or `/etc/timezone`). Every human message in the prompt is stamped, and so is every earlier reply. `GET /api/settings` includes `time_zone` so the page uses that same zone.
+- **Timestamps** are stored as UTC. The UI and the prompt show the host’s local timezone (from `TZ`, `/etc/localtime`, or `/etc/timezone`). Every human message in the prompt is stamped, and so is every earlier reply. The clock, uptime, wake reason, previous loop, and recent observations are a status message after the chat, so a tick that does not change the chat keeps the prefix. `GET /api/settings` includes `time_zone` so the page uses that same zone.
 - **Images** (png/jpeg/gif/webp/bmp) are scaled to a 1024px long edge and saved as JPEG. Other files are stored as-is, up to 32MB. A message may have 8 attachments and at most 4 images. The prompt includes each file’s path.
 - **New images** on an unseen human message are attached as vision content. Older ones stay as paths; `look_at_image` opens them.
-- **The reply** is the final assistant message with no tool calls. Empty text sends nothing, unless `attach_file` queued a file. Tool-call turns are not delivered.
+- **The reply** includes text written beside a tool call. That text is posted when the tool call arrives. The final assistant message with no tool calls is posted too. Empty text sends nothing, unless `attach_file` queued a file for that final message. A final message that only repeats the tool-call text is skipped.
 - **`last_seen_message_id`** advances only after a successful model response, and only up to the latest id from the start of that tick. A message that arrives mid-tick is picked up on the next tick. It is placed after the reply that tick already posted, so the next prompt still ends on the new message.
 - **Missing `plan_next_wake`** waits 5 minutes. A failed tick with an unread human message retries in about 30 seconds. Delays are clamped to about 20 seconds through 24 hours.
 - **Uptime** accumulates while the loop thread is running, including sleep between wakes. It is flushed at the end of each tick and on stop. The header shows the current run. Settings shows the total.

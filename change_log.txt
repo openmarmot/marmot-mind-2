@@ -1,3 +1,7 @@
 -----------------------
+november 28 2026
+- fixed the issue that was causing a lot of responses to not be printed
+- optimized caching
+-----------------------
 october 18 2026
 - init
