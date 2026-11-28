@@ -51,7 +51,7 @@ Port: `MARMOT_PORT` or `--port` (default **5050**). Data dir: `data/` (override 
 - **Uptime** accumulates while the loop thread is running, including sleep between wakes. It is flushed at the end of each tick and on stop. The header shows the current run. Settings shows the total.
 - **Memory** is markdown pages under `data/minds/{name}/memory/topics/`. `remember` / `read_memory` / `forget`. `MEMORY.md` is generated.
 - **`run_terminal`** is real bash in that mind’s `tool-calls/` directory, with no sandbox. A huge stdout or stderr is spilled to a file there. This is deliberate.
-- **`max_context`** is optional. When set, older tool rounds are shortened so a reply still fits. The reply can use the room left in the window. Think-loop requests do not send `temperature`.
+- **`max_context`** is optional. When set, older tool rounds are shortened so a reply still fits. A think-loop reply asks for at most 32,768 tokens, and less when the prompt leaves less room than that. The request also gives back a fifth of the prompt estimate, because the server counts the rendered prompt higher than we do and rejects prompt plus `max_tokens` past its window. Think-loop requests do not send `temperature`.
 - Minds with `loop_enabled` and an LLM configured resume on startup.
 
 ## Tests

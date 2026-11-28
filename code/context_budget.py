@@ -10,6 +10,9 @@ import json
 
 # Leave at least this much of the window for the reply, when the window is large.
 _REPLY_FLOOR = 1024
+# One generation stops here even when the window has more room. Matches the
+# TensorFold server default, and bounds how long a runaway reply holds a slot.
+_REPLY_CAP = 32768
 # A vision part is expensive, but nothing like its base64 text.
 _IMAGE_TOKENS = 1200
 
@@ -68,6 +71,22 @@ def reply_room(max_context: int) -> int:
     if max_context <= 2:
         return 1
     return min(_REPLY_FLOOR, max_context // 4)
+
+
+def reply_budget(max_context: int, used_tokens: int) -> int:
+    """Reply tokens that still fit when the server counts the prompt higher.
+
+    The estimate here runs short of the rendered chat (template and tokenizer).
+    Servers reject the call when prompt tokens plus max_tokens exceed the
+    window, so the request gives back a fifth of the estimate. The result is
+    also capped, because a normal reply stops on its own and a runaway one
+    should not hold a slot for the rest of the window.
+    """
+    room = max(1, int(max_context) - int(used_tokens))
+    slack = max(2048, int(used_tokens) // 5)
+    if slack >= room:
+        slack = room // 5
+    return min(_REPLY_CAP, max(1, room - slack))
 
 
 def _oneline(content, limit: int = 160) -> str:

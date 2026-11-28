@@ -13,7 +13,7 @@ import requests
 import builtins
 
 from clock import after_seconds_iso, format_duration, format_local, prompt_clock_line, utcnow, utcnow_iso
-from context_budget import estimate_messages, fit_messages
+from context_budget import estimate_messages, fit_messages, reply_budget
 from personality import personality_prompt_block
 from tools import execute_tool, get_tools
 from tools.context import ToolContext
@@ -363,7 +363,7 @@ def _run_think_loop(store, system_prompt: str, *, human_name: str, session_secon
         }
         if max_context:
             used_tokens = estimate_messages(messages, tools)
-            payload["max_tokens"] = max(1, max_context - used_tokens)
+            payload["max_tokens"] = reply_budget(max_context, used_tokens)
         try:
             r = requests.post(
                 f"{llm_base}/chat/completions",
@@ -372,6 +372,7 @@ def _run_think_loop(store, system_prompt: str, *, human_name: str, session_secon
             )
             if r.status_code != 200:
                 log(f"LLM HTTP {r.status_code}: {r.text[:250]}")
+                llm_ok = False
                 break
             msg = r.json().get("choices", [{}])[0].get("message", {})
             llm_ok = True
