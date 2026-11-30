@@ -7,6 +7,7 @@ from clock import display_zone, format_duration, format_local, prompt_clock_line
 from tools import get_tools
 from tools.mind_tools import resolve_next_wake
 from transcript import (
+    arriving_human_messages,
     build_llm_messages,
     choose_transcript,
     place_unseen_last,
@@ -186,6 +187,19 @@ class TranscriptTests(unittest.TestCase):
         self.assertEqual(format_duration(90), "1m")
         self.assertEqual(format_duration(3700), "1h 1m")
         self.assertEqual(format_duration(90000), "1d 1h")
+
+    def test_arriving_human_message_is_introduced_and_kept(self):
+        turns = arriving_human_messages(
+            [_msg(9, "human", "stop the hauler"), _msg(10, "human", "actually wait")],
+            human_name="Andrew",
+        )
+        self.assertEqual(len(turns), 3)
+        self.assertTrue(turns[0]["content"].startswith("[runtime]"))
+        self.assertIn("Keep going", turns[0]["content"])
+        self.assertIn("stop the hauler", turns[1]["content"])
+        self.assertIn("Andrew:", turns[1]["content"])
+        self.assertIn("actually wait", turns[2]["content"])
+        self.assertEqual(arriving_human_messages([], human_name="Andrew"), [])
 
     def test_prompt_does_not_describe_a_room(self):
         path = os.path.join(os.path.dirname(__file__), "..", "prompts", "system_prompt.txt")

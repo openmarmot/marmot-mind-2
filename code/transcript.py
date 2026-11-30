@@ -96,6 +96,26 @@ def message_to_llm(msg: dict, *, vision: bool, human_name: str) -> dict:
     return {"role": "user", "content": [{"type": "text", "text": body}, *images]}
 
 
+ARRIVING_HUMAN_NOTE = (
+    "[runtime] The human sent a message while you were in this loop. "
+    "Keep going with what you were doing, and answer them before the loop ends."
+)
+
+
+def arriving_human_messages(msgs: list, *, human_name: str) -> list:
+    """User turns for chat lines that landed after this loop started.
+
+    The note comes first so the mind keeps the work it is in the middle of.
+    The chat lines follow in the same shape as the transcript, images included.
+    """
+    if not msgs:
+        return []
+    turns = [{"role": "user", "content": ARRIVING_HUMAN_NOTE}]
+    for msg in msgs:
+        turns.append(message_to_llm(msg, vision=True, human_name=human_name))
+    return turns
+
+
 def runtime_wake_line(reason: str, now=None) -> str:
     why = (reason or "Scheduled wake").strip().rstrip(".")
     stamp = format_local(now or utcnow())

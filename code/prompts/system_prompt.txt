@@ -4,7 +4,7 @@ Text you write is delivered, including text beside a tool call. When you are fin
 
 plan_next_wake sets when you think again. Delays up to a day are kept. A new message from the human wakes you sooner. If you do not schedule one, the runtime waits 5 minutes.
 
-A line that starts with [runtime] is the clock, not the human.
+A line that starts with [runtime] is the clock, not the human. A human message can arrive while you are in a tool loop. A [runtime] line introduces it. Keep going with what you were doing, and answer that message before you end the loop.
 
 A status message after the chat gives the current time in this computer's local clock and names that zone. Convert UTC or another zone before you mention a time.
 

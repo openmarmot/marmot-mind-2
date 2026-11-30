@@ -18,7 +18,12 @@ from personality import personality_prompt_block
 from tools import execute_tool, get_tools
 from tools.context import ToolContext
 from tools.mind_tools import resolve_next_wake
-from transcript import build_llm_messages, choose_transcript, runtime_wake_line
+from transcript import (
+    arriving_human_messages,
+    build_llm_messages,
+    choose_transcript,
+    runtime_wake_line,
+)
 
 _print = builtins.print
 _log_name: contextvars.ContextVar[str] = contextvars.ContextVar("mind_log_name", default="")
@@ -292,10 +297,13 @@ def _run_think_loop(store, system_prompt: str, *, human_name: str, session_secon
 
     human_name = (human_name or "You").strip() or "You"
     last_seen = int(store.get_state("last_seen_message_id") or 0)
-    # Captured before the call so a message that arrives mid-tick stays unseen.
-    # That reply can land a higher id than the message. build_llm_messages
-    # moves the unseen message after the reply so the next tick still ends on it.
+    # Ids that already exist. A human line written later has a higher id and is
+    # appended before the next model call. A reply posted during this tick can
+    # still land above a line that arrived too late to be included.
+    # build_llm_messages moves that leftover line after the reply so the next
+    # tick still ends on it.
     start_latest = store.latest_message_id()
+    inject_after = start_latest
 
     unseen = store.unseen_human(last_seen, limit=80)
     recent = store.recent_messages(80)
@@ -351,6 +359,12 @@ def _run_think_loop(store, system_prompt: str, *, human_name: str, session_secon
 
     while turn < _GLOBAL_TURN_LIMIT:
         turn += 1
+        fresh = store.unseen_human(inject_after)
+        if fresh:
+            ids = ", ".join(f"#{m['id']}" for m in fresh)
+            log(f"🧠 human message arrived mid-loop {ids}")
+            messages.extend(arriving_human_messages(fresh, human_name=human_name))
+            inject_after = max(int(m["id"]) for m in fresh)
         if max_context:
             messages, budget_notes = fit_messages(messages, max_context, tools=tools)
             for note in budget_notes:
@@ -431,7 +445,9 @@ def _run_think_loop(store, system_prompt: str, *, human_name: str, session_secon
         log("🧠 no reply this loop")
 
     if llm_ok:
-        store.set_state("last_seen_message_id", max(last_seen, start_latest))
+        # inject_after moves when a line is shown. A later failed call sets
+        # llm_ok false and leaves every id from this tick unseen.
+        store.set_state("last_seen_message_id", max(last_seen, start_latest, inject_after))
     else:
         log("🧠 last_seen not advanced (no successful LLM response)")
 

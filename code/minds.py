@@ -67,8 +67,10 @@ class MindRuntime:
     def on_human_message(self) -> None:
         """Wake so this mind can read a new human message.
 
-        A message that arrives during a tick is picked up when that tick
-        finishes and looks again. Safe to call from the request thread.
+        A tick that is already running reads the new row itself, before its
+        next model call. This returns without signaling in that case. A line
+        that arrives during the last call is picked up when the tick finishes
+        and looks again. Safe to call from the request thread.
         """
         if not self.store.get_config("loop_enabled"):
             return

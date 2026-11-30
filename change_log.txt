@@ -1,4 +1,7 @@
 -----------------------
+november 29 2026
+- a human message that arrives during a think loop is added before the next model call, instead of waiting until the loop finishes. a [runtime] line tells the mind to keep the work it is doing and answer before the loop ends. if a call fails, last_seen does not move
+-----------------------
 november 28 2026
 - think-loop replies now ask for at most 32768 tokens. a 260000 context was requesting the rest of the window as the reply (~233k tokens). the inkling server rejected that because the rendered prompt plus that reply budget was over its 262144 window. a long prompt still gets a smaller reply so the request fits
 - a model call that fails partway through a tick is a failed tick, and last_seen is not advanced
