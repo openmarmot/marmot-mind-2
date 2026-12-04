@@ -1,8 +1,16 @@
 import tempfile
 import unittest
+from datetime import timedelta
 
 from agent import build_notes, build_status, final_reply_text
+from clock import utcnow
 from context_budget import reply_budget
+from personality import (
+    anchor_reflection,
+    reflection_due,
+    remember_personality,
+    wake_reason_is_reflection,
+)
 from storage import MindStore
 
 
@@ -67,3 +75,88 @@ class NotesSplitTests(unittest.TestCase):
         self.assertIn("Why this loop started: message from the human", status)
         self.assertIn("Previous loop:", status)
         self.assertIn("Earlier messages exist", status)
+        self.assertNotIn("Reflection:", status)
+
+    def test_reflection_is_a_status_line_and_leaves_an_old_note_alone(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        store = MindStore(tmp.name, "bob")
+        store.set_state("personality", "I sit tight and I do not churn.")
+        store.set_state("goals", "Hold Earth.")
+        status = build_status(
+            store,
+            session_seconds=10,
+            total_uptime=10,
+            earlier=False,
+            unseen_omitted=0,
+            reflect=True,
+        )
+        self.assertIn("Reflection:", status)
+        self.assertIn("If it is still right, leave it.", status)
+        self.assertIn("no recorded edit time", status)
+        self.assertIn("Do not mention it in the chat.", status)
+        self.assertIn("Do not change your next wake because of this.", status)
+        self.assertEqual(store.get_state("personality"), "I sit tight and I do not churn.")
+        self.assertEqual(store.get_state("goals"), "Hold Earth.")
+        notes = build_notes(store, human_name="Andrew")
+        self.assertIn("I sit tight and I do not churn.", notes)
+        self.assertNotIn("Reflection:", notes)
+
+
+class ReflectionTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = MindStore(self.tmp.name, "bob")
+        self.store.set_state("personality", "I sit tight.")
+        self.store.set_state("goals", "Hold Earth.")
+
+    def test_the_first_loop_starts_the_wait_and_keeps_the_note(self):
+        now = utcnow()
+        anchor_reflection(self.store, now)
+        self.assertFalse(reflection_due(self.store.get_state("last_reflection_at"), now))
+        self.assertEqual(self.store.get_state("personality"), "I sit tight.")
+        self.assertEqual(self.store.get_state("goals"), "Hold Earth.")
+        anchor_reflection(self.store, now + timedelta(hours=1))
+        self.assertEqual(self.store.get_state("last_reflection_at"), now.isoformat())
+
+    def test_a_day_later_the_ask_is_due(self):
+        now = utcnow()
+        anchor_reflection(self.store, now)
+        self.assertFalse(reflection_due(self.store.get_state("last_reflection_at"), now + timedelta(hours=23)))
+        self.assertTrue(reflection_due(self.store.get_state("last_reflection_at"), now + timedelta(hours=24)))
+
+    def test_replacing_the_note_keeps_the_previous_text(self):
+        remember_personality(self.store, "I verify, then I sit tight.")
+        self.assertEqual(self.store.get_state("personality"), "I verify, then I sit tight.")
+        history = self.store.get_state("personality_history")
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0]["text"], "I sit tight.")
+        self.assertEqual(self.store.get_state("goals"), "Hold Earth.")
+
+    def test_the_same_note_does_not_grow_history(self):
+        remember_personality(self.store, "I sit tight.")
+        self.assertIsNone(self.store.get_state("personality_history"))
+        self.assertEqual(self.store.get_state("personality"), "I sit tight.")
+
+    def test_an_empty_note_is_invited_to_stay_empty(self):
+        self.store.set_state("personality", None)
+        status = build_status(
+            self.store,
+            session_seconds=10,
+            total_uptime=10,
+            earlier=False,
+            unseen_omitted=0,
+            reflect=True,
+        )
+        self.assertIn("leave it empty", status)
+        self.assertIn("Do not change your next wake because of this.", status)
+        self.assertNotIn("no recorded edit time", status)
+
+    def test_a_reflection_wake_is_not_a_work_wake(self):
+        self.assertTrue(wake_reason_is_reflection("continue the reflection"))
+        self.assertTrue(wake_reason_is_reflection("update the personality note"))
+        self.assertTrue(wake_reason_is_reflection("reflect on my tendencies"))
+        self.assertFalse(wake_reason_is_reflection("Check Luna's reply and the rare burn"))
+        self.assertFalse(wake_reason_is_reflection("reflect on the rare burn rate"))
+        self.assertFalse(wake_reason_is_reflection(""))

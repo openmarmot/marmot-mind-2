@@ -12,10 +12,22 @@ import time
 
 from agent import log, reset_log_name, run_think_loop, set_log_name
 from clock import seconds_until, utcnow_iso
+from personality import next_reflection_at
 from storage import MindStore, list_usernames
 
 _MAX_SLEEP_SECONDS = 24 * 3600
 _DEFAULT_SLEEP_SECONDS = 300.0
+
+
+def _personality_history(store: MindStore) -> list:
+    history = store.get_state("personality_history")
+    if not isinstance(history, list):
+        return []
+    out = []
+    for item in history:
+        if isinstance(item, dict) and (item.get("text") or "").strip():
+            out.append({"at": item.get("at") or "", "text": item.get("text")})
+    return out
 
 
 def _seconds_until_wake(store: MindStore) -> float:
@@ -296,6 +308,10 @@ class MindRuntime:
             "loops": int(self.store.get_state("loops") or 0),
             "replies": int(self.store.get_state("replies") or 0),
             "personality": self.store.get_state("personality") or "",
+            "personality_updated_at": self.store.get_state("personality_updated_at"),
+            "personality_history": _personality_history(self.store),
+            "last_reflection_at": self.store.get_state("last_reflection_at"),
+            "next_reflection_at": next_reflection_at(self.store.get_state("last_reflection_at")),
             "focus": self.store.get_state("focus") or "",
             "goals": self.store.get_state("goals") or "",
             "next_steps": self.store.get_state("next_steps") or "",

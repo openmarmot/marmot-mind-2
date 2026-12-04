@@ -805,6 +805,30 @@ function syncSend() {
   $("send").disabled = state.sending || (!text && !state.pending.length);
 }
 
+function personalityMeta(m) {
+  const replaced = m.personality_updated_at
+    ? "Last replaced " + fullStamp(m.personality_updated_at) + ". "
+    : (m.personality ? "No recorded edit time. The current note is left in place. " : "");
+  const next = m.next_reflection_at
+    ? "Next reflection " + fullStamp(m.next_reflection_at) + "."
+    : "The reflection wait starts on the next loop.";
+  return replaced + next;
+}
+
+function earlierNotes(m) {
+  const items = (m.personality_history || []).slice().reverse().map((item) =>
+    `<li><time>${escapeHtml(fullStamp(item.at))}</time>${escapeHtml(item.text)}</li>`
+  ).join("");
+  return items ? `<div class="block"><h3>Earlier notes</h3><ul class="activity">${items}</ul></div>` : "";
+}
+
+function personalityBlock(m) {
+  const body = m.personality
+    ? `<p class="note">${escapeHtml(m.personality)}</p>`
+    : `<p class="note">No note yet.</p>`;
+  return `<div class="block"><h3>Personality</h3>${body}<p class="muted">${escapeHtml(personalityMeta(m))}</p></div>${earlierNotes(m)}`;
+}
+
 function renderMindStats() {
   const m = current();
   const host = $("mind-stats");
@@ -835,6 +859,7 @@ function renderMindStats() {
       <p class="muted">${escapeHtml(m.last_loop_status ? "Last loop: " + m.last_loop_status : "")}</p>
     </div>
     <div class="block"><h3>Lately</h3><ul class="activity">${activity}</ul></div>
+    ${personalityBlock(m)}
     ${note("Focus", m.focus)}
     ${note("Goals", m.goals)}
     ${note("Next steps", m.next_steps)}

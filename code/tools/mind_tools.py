@@ -188,7 +188,11 @@ _UPDATE_PERSONALITY_TOOL = {
     "type": "function",
     "function": {
         "name": "update_personality",
-        "description": "Replace your private note about yourself. Empty text clears it.",
+        "description": (
+            "Replace your note about tendencies you have already shown. "
+            "Not a persona you were given, and not the current plan. "
+            "Leave it when it is still true. Empty text clears it."
+        ),
         "parameters": {
             "type": "object",
             "properties": {

@@ -14,7 +14,15 @@ import builtins
 
 from clock import after_seconds_iso, format_duration, format_local, prompt_clock_line, utcnow, utcnow_iso
 from context_budget import estimate_messages, fit_messages, reply_budget
-from personality import personality_prompt_block
+from personality import (
+    REFLECTION_WAKE_ERROR,
+    anchor_reflection,
+    personality_prompt_block,
+    reflection_due,
+    reflection_status,
+    remember_personality,
+    wake_reason_is_reflection,
+)
 from tools import execute_tool, get_tools
 from tools.context import ToolContext
 from tools.mind_tools import resolve_next_wake
@@ -147,6 +155,7 @@ def build_status(
     total_uptime: float,
     earlier: bool,
     unseen_omitted: int,
+    reflect: bool = False,
 ) -> str:
     """Clock and other per-tick lines. Placed after the chat."""
     parts = [
@@ -178,6 +187,8 @@ def build_status(
         parts.append(
             f"{unseen_omitted} older new message(s) did not fit in this prompt. read_chat can page them."
         )
+    if reflect:
+        parts.append(reflection_status(store))
     return "\n".join(parts)
 
 
@@ -214,7 +225,7 @@ def _apply_side_effects(store, name: str, args: dict):
         log("🧠 goals updated")
     elif name == "update_personality":
         text = (args.get("text") or "").strip()
-        store.set_state("personality", text or None)
+        remember_personality(store, text)
         log(f"🧠 personality: {text[:90] or '(cleared)'}")
     elif name == "remember":
         title = (args.get("title") or "").strip()
@@ -320,6 +331,8 @@ def _run_think_loop(store, system_prompt: str, *, human_name: str, session_secon
         reason = _state_text(store.get_state("wake_reason")) or "Scheduled wake"
         wake_line = runtime_wake_line(reason)
 
+    anchor_reflection(store)
+    reflect = reflection_due(store.get_state("last_reflection_at"))
     notes = build_notes(store, human_name=human_name)
     status = build_status(
         store,
@@ -327,6 +340,7 @@ def _run_think_loop(store, system_prompt: str, *, human_name: str, session_secon
         total_uptime=total_uptime,
         earlier=earlier,
         unseen_omitted=omitted,
+        reflect=reflect,
     )
     messages = build_llm_messages(
         system_prompt=system_prompt,
@@ -413,8 +427,17 @@ def _run_think_loop(store, system_prompt: str, *, human_name: str, session_secon
                         log(f"  🔧 search_chat: {(args.get('query') or '')[:80]}")
                     else:
                         log(f"  🔧 {name}")
-                    out = execute_tool(ctx, tc)
-                    _apply_side_effects(store, name, args)
+                    if name == "plan_next_wake" and wake_reason_is_reflection(args.get("reason") or ""):
+                        # A reflection wake comes back as why the next loop
+                        # started, and the mind can schedule another one.
+                        log("🧠 ignored a reflection wake")
+                        out = json.dumps({
+                            "status": "error",
+                            "message": REFLECTION_WAKE_ERROR,
+                        })
+                    else:
+                        out = execute_tool(ctx, tc)
+                        _apply_side_effects(store, name, args)
                     if name == "plan_next_wake":
                         try:
                             body = json.loads(out)
@@ -448,6 +471,9 @@ def _run_think_loop(store, system_prompt: str, *, human_name: str, session_secon
         # inject_after moves when a line is shown. A later failed call sets
         # llm_ok false and leaves every id from this tick unseen.
         store.set_state("last_seen_message_id", max(last_seen, start_latest, inject_after))
+        if reflect:
+            # The ask was delivered. Do not repeat it on the next wake.
+            store.set_state("last_reflection_at", utcnow_iso())
     else:
         log("🧠 last_seen not advanced (no successful LLM response)")
 

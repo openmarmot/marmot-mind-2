@@ -1,4 +1,10 @@
 -----------------------
+december 4 2026
+- a mind is asked about its personality note once a day, in the status block after the chat. the first loop only starts the 24 hour wait. an existing note is left in place. the ask says to record a tendency already shown, or correct a stale fact, and to leave the note when it is still true
+- replacing the note keeps the previous text, up to 12. writing the same text again does not add one
+- a wake filed in order to reflect is refused, so reflection cannot become why the next loop starts. a wake for the work already in progress is kept
+- the mind settings drawer shows the note, when it was last replaced, the next reflection, and earlier notes
+-----------------------
 november 29 2026
 - a human message that arrives during a think loop is added before the next model call, instead of waiting until the loop finishes. a [runtime] line tells the mind to keep the work it is doing and answer before the loop ends. if a call fails, last_seen does not move
 -----------------------
