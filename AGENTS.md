@@ -50,7 +50,7 @@ Port: `MARMOT_PORT` or `--port` (default **5050**). Data dir: `data/` (override 
 - **Missing `plan_next_wake`** waits 5 minutes. A failed tick with an unread human message retries in about 30 seconds. Delays are clamped to about 20 seconds through 24 hours.
 - **Uptime** accumulates while the loop thread is running, including sleep between wakes. It is flushed at the end of each tick and on stop. The header shows the current run. Settings shows the total.
 - **Memory** is markdown pages under `data/minds/{name}/memory/topics/`. `remember` / `read_memory` / `forget`. `MEMORY.md` is generated.
-- **`run_terminal`** is real bash in that mind’s `tool-calls/` directory, with no sandbox. A huge stdout or stderr is spilled to a file there. This is deliberate.
+- **`run_terminal`** is real bash in that mind’s `tool-calls/` directory, with no sandbox. Plain stdout or stderr over 32k characters is spilled to a file there, with a short preview. JSON over 8k characters is saved beside it and the tool reply is a digest of the whole document, so a mind does not re-fetch the URL or parse it with a one-off script. This is deliberate.
 - **`max_context`** is optional. When set, older tool rounds are shortened so a reply still fits. A think-loop reply asks for at most 32,768 tokens, and less when the prompt leaves less room than that. The request also gives back a fifth of the prompt estimate, because the server counts the rendered prompt higher than we do and rejects prompt plus `max_tokens` past its window. Think-loop requests do not send `temperature`.
 - Minds with `loop_enabled` and an LLM configured resume on startup.
 
