@@ -120,26 +120,32 @@ class MindRuntime:
         return name or "You"
 
     def _uptime_pending(self) -> float:
-        if not self.loop_running:
-            return 0.0
-        return max(0.0, time.monotonic() - self._uptime_mark)
+        with self.state_lock:
+            if not self.loop_running:
+                return 0.0
+            return max(0.0, time.monotonic() - self._uptime_mark)
 
     def _flush_uptime(self) -> None:
-        if not self.loop_running:
-            return
-        now = time.monotonic()
-        delta = now - self._uptime_mark
-        self._uptime_mark = now
+        with self.state_lock:
+            if not self.loop_running:
+                return
+            now = time.monotonic()
+            delta = now - self._uptime_mark
+            self._uptime_mark = now
         if delta > 0:
             self.store.add_uptime(delta)
 
-    def run_tick(self, reason: str | None = None) -> tuple[str, bool]:
+    def run_tick(
+        self,
+        reason: str | None = None,
+        wake_event: threading.Event | None = None,
+    ) -> tuple[str, bool]:
         """One think cycle. Returns (status, should_think_again)."""
-        if reason:
-            self.store.set_state("wake_reason", reason)
-        self.thinking = True
-        try:
-            with self.tick_lock:
+        with self.tick_lock:
+            if reason:
+                self.store.set_state("wake_reason", reason)
+            self.thinking = True
+            try:
                 status = run_think_loop(
                     self.store,
                     self.system_prompt,
@@ -147,11 +153,11 @@ class MindRuntime:
                     session_seconds=max(0.0, time.monotonic() - self._session_mark) if self.loop_running else 0.0,
                     total_uptime=float(self.store.get_state("uptime_seconds") or 0) + self._uptime_pending(),
                 )
-        finally:
-            self.thinking = False
-            self._flush_uptime()
+            finally:
+                self.thinking = False
+        self._flush_uptime()
         with self.state_lock:
-            self.loop_wake.clear()
+            (wake_event or self.loop_wake).clear()
         failed = "llm_failed" in (status or "")
         if not failed:
             self.suppress_until_id = 0
@@ -165,17 +171,20 @@ class MindRuntime:
         self.suppress_until_id = 0
         return status, False
 
-    def _loop_body(self):
+    def _loop_body(self, stop_event: threading.Event, wake_event: threading.Event):
         token = set_log_name(self.username)
         try:
-            self._loop_body_inner()
+            self._loop_body_inner(stop_event, wake_event)
         finally:
+            with self.loop_lock:
+                if self.loop_thread is threading.current_thread():
+                    with self.state_lock:
+                        self.loop_running = False
             reset_log_name(token)
 
-    def _loop_body_inner(self):
+    def _loop_body_inner(self, stop_event: threading.Event, wake_event: threading.Event):
         log("🧠 Think loop started")
-        if self.loop_stop.wait(2):
-            self.loop_running = False
+        if stop_event.wait(2):
             log("🧠 Think loop stopped")
             return
         last_seen = int(self.store.get_state("last_seen_message_id") or 0)
@@ -183,14 +192,14 @@ class MindRuntime:
             self.store.set_state("wake_reason", "message from the human")
         elif not self.store.get_state("wake_reason"):
             self.store.set_state("wake_reason", "loop start")
-        while not self.loop_stop.is_set():
+        while not stop_event.is_set():
             try:
                 if not self.store.get_config("loop_enabled"):
-                    self.loop_wake.wait(timeout=5)
-                    self.loop_wake.clear()
+                    wake_event.wait(timeout=5)
+                    wake_event.clear()
                     continue
                 try:
-                    status, again = self.run_tick()
+                    status, again = self.run_tick(wake_event=wake_event)
                     log(f"🧠 tick: {status}")
                 except Exception as e:
                     log("Think loop error:", e)
@@ -198,23 +207,25 @@ class MindRuntime:
                     self.store.set_state("last_loop_at", utcnow_iso())
                     self.store.add_activity("loop", f"Error: {e}")
                     again = False
-                if again and not self.loop_stop.is_set():
+                if stop_event.is_set():
+                    break
+                if again:
                     continue
                 last_seen_now = int(self.store.get_state("last_seen_message_id") or 0)
-                if self.suppress_until_id > last_seen_now and not self.loop_stop.is_set():
+                if self.suppress_until_id > last_seen_now and not stop_event.is_set():
                     log("🧠 unread message after a failed tick — retrying in 30s")
                     self.store.set_state("next_wake_reason", "retry after failed tick")
-                    self.loop_wake.wait(timeout=30)
-                    self.loop_wake.clear()
+                    wake_event.wait(timeout=30)
+                    wake_event.clear()
                     self.suppress_until_id = 0
-                    if not self.loop_stop.is_set():
+                    if not stop_event.is_set():
                         self.store.set_state("wake_reason", "retry unread message")
                     continue
                 sleep_secs = _seconds_until_wake(self.store)
                 log(f"🧠 sleeping ~{int(sleep_secs)}s (a new message wakes immediately)")
-                woke = self.loop_wake.wait(timeout=sleep_secs)
-                self.loop_wake.clear()
-                if self.loop_stop.is_set():
+                woke = wake_event.wait(timeout=sleep_secs)
+                wake_event.clear()
+                if stop_event.is_set():
                     break
                 if woke:
                     reason = (self.store.get_state("wake_reason") or "").strip()
@@ -231,8 +242,7 @@ class MindRuntime:
                     )
             except Exception as e:
                 log("Loop outer error:", e)
-                time.sleep(30)
-        self.loop_running = False
+                stop_event.wait(30)
         log("🧠 Think loop stopped")
 
     def start(self):
@@ -240,21 +250,32 @@ class MindRuntime:
             if not self.llm_ready():
                 raise RuntimeError("Set an LLM endpoint and model first")
             self.store.set_config("loop_enabled", True)
-            now = time.monotonic()
-            self.loop_running = True
-            if self.loop_thread and self.loop_thread.is_alive():
+            if (
+                self.loop_running
+                and self.loop_thread
+                and self.loop_thread.is_alive()
+                and not self.loop_stop.is_set()
+            ):
                 self.store.set_state("wake_reason", "loop start")
                 self.loop_wake.set()
                 return
-            self._session_mark = now
-            self._uptime_mark = now
+            now = time.monotonic()
+            stop_event = threading.Event()
+            wake_event = threading.Event()
+            with self.state_lock:
+                self._session_mark = now
+                self._uptime_mark = now
+                self.loop_stop = stop_event
+                self.loop_wake = wake_event
+                self.loop_running = True
+                self.suppress_until_id = 0
             self.store.set_state("running_since", utcnow_iso())
-            self.loop_stop.clear()
-            self.loop_wake.clear()
-            self.suppress_until_id = 0
             self.store.add_activity("loop", "Loop started")
             self.loop_thread = threading.Thread(
-                target=self._loop_body, daemon=True, name=f"mind-{self.username}"
+                target=self._loop_body,
+                args=(stop_event, wake_event),
+                daemon=True,
+                name=f"mind-{self.username}",
             )
             self.loop_thread.start()
 
@@ -264,9 +285,10 @@ class MindRuntime:
             self._flush_uptime()
             self.store.set_config("loop_enabled", False)
             self.store.set_state("running_since", None)
-            self.loop_stop.set()
-            self.loop_wake.set()
-            self.loop_running = False
+            with self.state_lock:
+                self.loop_running = False
+                self.loop_stop.set()
+                self.loop_wake.set()
             if was_running:
                 self.store.add_activity("loop", "Loop stopped")
 
