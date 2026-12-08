@@ -31,9 +31,11 @@ REFLECTION_WAKE_ERROR = (
 )
 
 
-def wake_reason_is_reflection(reason: str) -> bool:
+def wake_reason_is_reflection(reason) -> bool:
     """True when this wake exists so the mind can reflect."""
-    return bool(_REFLECTION_WAKE_RE.search(reason or ""))
+    if not isinstance(reason, str):
+        return False
+    return bool(_REFLECTION_WAKE_RE.search(reason))
 
 
 def personality_note(personality) -> str:

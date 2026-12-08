@@ -77,7 +77,9 @@ def execute_look_at_image(ctx, source: str, focus: str = "") -> str:
 
 
 def _clean_source(s: str) -> str:
-    s = (s or "").strip().strip("\"'`")
+    if not isinstance(s, str):
+        return ""
+    s = s.strip().strip("\"'`")
     md = re.match(r"!\[.*?\]\((.*?)\)", s)
     if md:
         s = md.group(1).strip()
@@ -130,10 +132,10 @@ def _load_url(url: str) -> tuple[bytes, str, str]:
         raise ValueError(f"timed out after {_FETCH_TIMEOUT}s") from e
     except requests.RequestException as e:
         raise ValueError(f"fetch failed: {e}") from e
-    if r.status_code != 200:
-        raise ValueError(f"HTTP {r.status_code} fetching image")
     buf = bytearray()
     try:
+        if r.status_code != 200:
+            raise ValueError(f"HTTP {r.status_code} fetching image")
         for chunk in r.iter_content(65536):
             if not chunk:
                 continue

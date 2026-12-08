@@ -1,6 +1,8 @@
 import json
+import math
+from datetime import timezone
 
-from clock import after_seconds_iso, format_local, parse_local_at, seconds_until
+from clock import after_seconds_iso, format_local, parse_local_at, seconds_until, utcnow
 
 # Side effects (persist to store) are applied by the agent loop in mind.py.
 # These executors return confirmation payloads for the LLM.
@@ -91,23 +93,38 @@ _PLAN_WAKE_TOOL = {
 
 def resolve_next_wake(delay_seconds=None, at=None, now=None) -> dict | None:
     """Clamp a wake to 20s–24h. `at` wins over delay_seconds. None if `at` is junk."""
+    now_utc = now or utcnow()
+    if now_utc.tzinfo is None:
+        now_utc = now_utc.replace(tzinfo=timezone.utc)
+    if at is not None and not isinstance(at, str):
+        return None
     at_raw = at.strip() if isinstance(at, str) else ""
     if at_raw:
-        target = parse_local_at(at_raw, now=now)
+        target = parse_local_at(at_raw, now=now_utc)
         if target is None:
             return None
-        delta = seconds_until(target, now=now)
+        delta = seconds_until(target, now=now_utc)
         if delta is None:
             return None
-        secs = max(_MIN_WAKE_SECONDS, min(_MAX_WAKE_SECONDS, int(delta)))
+        if delta < _MIN_WAKE_SECONDS:
+            secs = _MIN_WAKE_SECONDS
+            wake_iso = after_seconds_iso(secs, now=now_utc)
+        elif delta > _MAX_WAKE_SECONDS:
+            secs = _MAX_WAKE_SECONDS
+            wake_iso = after_seconds_iso(secs, now=now_utc)
+        else:
+            secs = max(_MIN_WAKE_SECONDS, min(_MAX_WAKE_SECONDS, math.ceil(delta)))
+            wake_iso = target.astimezone(timezone.utc).isoformat()
         return {
             "delay_seconds": secs,
-            "next_wake_after": after_seconds_iso(secs, now=now),
-            "at": format_local(target),
+            "next_wake_after": wake_iso,
+            "at": format_local(wake_iso),
         }
     try:
-        if delay_seconds is None or delay_seconds == "":
+        if delay_seconds is None or delay_seconds == "" or isinstance(delay_seconds, bool):
             ds = _DEFAULT_WAKE_SECONDS
+        elif isinstance(delay_seconds, str):
+            ds = int(float(delay_seconds.strip()))
         else:
             ds = int(delay_seconds)
         ds = max(_MIN_WAKE_SECONDS, min(_MAX_WAKE_SECONDS, ds))
@@ -115,7 +132,7 @@ def resolve_next_wake(delay_seconds=None, at=None, now=None) -> dict | None:
         ds = _DEFAULT_WAKE_SECONDS
     return {
         "delay_seconds": ds,
-        "next_wake_after": after_seconds_iso(ds, now=now),
+        "next_wake_after": after_seconds_iso(ds, now=now_utc),
         "at": None,
     }
 

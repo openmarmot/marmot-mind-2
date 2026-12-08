@@ -12,6 +12,7 @@ import contextvars
 import requests
 import builtins
 
+from attachments import discard_uploads
 from clock import after_seconds_iso, format_duration, format_local, prompt_clock_line, utcnow, utcnow_iso
 from context_budget import estimate_messages, fit_messages, reply_budget
 from personality import (
@@ -23,7 +24,7 @@ from personality import (
     remember_personality,
     wake_reason_is_reflection,
 )
-from tools import execute_tool, get_tools
+from tools import execute_tool, get_tools, parse_tool_args
 from tools.context import ToolContext
 from tools.mind_tools import resolve_next_wake
 from transcript import (
@@ -192,13 +193,26 @@ def build_status(
     return "\n".join(parts)
 
 
+def _str_arg(args: dict, key: str) -> str:
+    val = args.get(key)
+    return val if isinstance(val, str) else ""
+
+
+def _is_tool_error(out: str) -> bool:
+    try:
+        body = json.loads(out)
+    except Exception:
+        return False
+    return isinstance(body, dict) and body.get("status") == "error"
+
+
 def _apply_side_effects(store, name: str, args: dict):
     if name == "set_focus":
-        text = (args.get("text") or "").strip()
+        text = _str_arg(args, "text").strip()
         store.set_state("focus", text or None)
         log(f"🧠 focus: {text or '(cleared)'}")
     elif name == "log_observation":
-        note = (args.get("note") or "").strip()
+        note = _str_arg(args, "note").strip()
         if note:
             store.add_observation(note)
             log(f"🧠 observation: {note[:90]}")
@@ -206,7 +220,7 @@ def _apply_side_effects(store, name: str, args: dict):
         resolved = resolve_next_wake(args.get("delay_seconds"), args.get("at"))
         if not resolved:
             return
-        reason = (args.get("reason") or "")[:120]
+        reason = _str_arg(args, "reason")[:120]
         store.set_state("next_wake_after", resolved["next_wake_after"])
         store.set_state("next_wake_reason", reason)
         secs = resolved["delay_seconds"]
@@ -216,22 +230,23 @@ def _apply_side_effects(store, name: str, args: dict):
             extra = f" at {at}" + extra
         log(f"🧠 next wake in ~{secs}s" + extra)
     elif name == "write_next_steps":
-        steps = (args.get("steps") or "").strip()
-        store.set_state("next_steps", steps)
-        log(f"🧠 next_steps saved ({len(steps)} chars)")
+        steps = _str_arg(args, "steps").strip()
+        if steps:
+            store.set_state("next_steps", steps)
+            log(f"🧠 next_steps saved ({len(steps)} chars)")
     elif name == "update_goals":
-        goals = (args.get("goals") or "").strip()
+        goals = _str_arg(args, "goals").strip()
         store.set_state("goals", goals)
         log("🧠 goals updated")
     elif name == "update_personality":
-        text = (args.get("text") or "").strip()
+        text = _str_arg(args, "text").strip()
         remember_personality(store, text)
         log(f"🧠 personality: {text[:90] or '(cleared)'}")
     elif name == "remember":
-        title = (args.get("title") or "").strip()
+        title = _str_arg(args, "title").strip()
         log(f"🧠 remembered: {title or '(empty)'}")
     elif name == "forget":
-        title = (args.get("title") or "").strip()
+        title = _str_arg(args, "title").strip()
         log(f"🧠 forgot: {title or '(empty)'}")
 
 
@@ -276,15 +291,52 @@ def _attach_pending_images(messages: list, ctx: ToolContext) -> None:
     log(f"  🖼  attached {len(images)} image(s) for vision")
 
 
-def _tool_args(fn: dict) -> dict:
-    raw = fn.get("arguments", "{}")
-    if isinstance(raw, dict):
-        return raw
-    try:
-        args = json.loads(raw or "{}")
-    except Exception:
-        return {}
-    return args if isinstance(args, dict) else {}
+def _extract_llm_message(data) -> tuple[dict | None, str | None]:
+    """Validate and normalize an OpenAI-compatible chat/completions response."""
+    if not isinstance(data, dict):
+        return None, "response body is not a JSON object"
+    choices = data.get("choices")
+    if not isinstance(choices, list) or not choices:
+        err = data.get("error")
+        if err:
+            return None, f"error payload without choices: {str(err)[:200]}"
+        return None, "missing or empty choices"
+    first = choices[0]
+    if not isinstance(first, dict):
+        return None, "choices[0] is not an object"
+    raw_msg = first.get("message")
+    if not isinstance(raw_msg, dict):
+        return None, "choices[0].message is missing or not an object"
+    has_content = raw_msg.get("content") is not None
+    raw_tcs = raw_msg.get("tool_calls")
+    if raw_tcs is not None and not isinstance(raw_tcs, list):
+        return None, "message.tool_calls is not a list"
+    if not has_content and not raw_tcs and not raw_msg.get("role"):
+        return None, "empty message object"
+    msg = dict(raw_msg)
+    if not isinstance(msg.get("role"), str) or not msg.get("role"):
+        msg["role"] = "assistant"
+    if raw_tcs:
+        norm_tcs = []
+        for i, tc in enumerate(raw_tcs):
+            if not isinstance(tc, dict):
+                return None, f"tool_calls[{i}] is not an object"
+            fn = tc.get("function")
+            if not isinstance(fn, dict):
+                return None, f"tool_calls[{i}].function is missing or not an object"
+            tc_copy = dict(tc)
+            fn_copy = dict(fn)
+            if not isinstance(tc_copy.get("id"), str):
+                tc_copy["id"] = "" if tc_copy.get("id") is None else str(tc_copy["id"])
+            raw_args = fn_copy.get("arguments")
+            if raw_args is None:
+                fn_copy["arguments"] = "{}"
+            elif not isinstance(raw_args, str):
+                fn_copy["arguments"] = json.dumps(raw_args, ensure_ascii=False)
+            tc_copy["function"] = fn_copy
+            norm_tcs.append(tc_copy)
+        msg["tool_calls"] = norm_tcs
+    return msg, None
 
 
 def run_think_loop(store, system_prompt: str, *, human_name: str, session_seconds: float, total_uptime: float) -> str:
@@ -308,23 +360,25 @@ def _run_think_loop(store, system_prompt: str, *, human_name: str, session_secon
 
     human_name = (human_name or "You").strip() or "You"
     last_seen = int(store.get_state("last_seen_message_id") or 0)
-    # Ids that already exist. A human line written later has a higher id and is
-    # appended before the next model call. A reply posted during this tick can
-    # still land above a line that arrived too late to be included.
-    # build_llm_messages moves that leftover line after the reply so the next
-    # tick still ends on it.
-    start_latest = store.latest_message_id()
+    # Snapshot ids and chat rows together so a message arriving during setup
+    # cannot be duplicated or misclassified as already answered. A human line
+    # written after this snapshot has a higher id and is appended before the
+    # next model call. A reply posted during this tick can still land above a
+    # line that arrived too late to be included; build_llm_messages moves that
+    # leftover line after the reply so the next tick still ends on it.
+    snap = store.transcript_snapshot(last_seen, limit=80)
+    start_latest = snap["latest_id"]
     inject_after = start_latest
 
-    unseen = store.unseen_human(last_seen, limit=80)
-    recent = store.recent_messages(80)
+    unseen = snap["unseen"]
+    recent = snap["recent"]
     transcript, trimmed = choose_transcript(recent, unseen, _TRANSCRIPT_LIMIT)
     earlier = trimmed
-    if transcript and store.oldest_message_id() and int(transcript[0]["id"]) > store.oldest_message_id():
+    if transcript and snap["oldest_id"] and int(transcript[0]["id"]) > snap["oldest_id"]:
         earlier = True
     unseen_ids = {int(m["id"]) for m in unseen}
     shown_unseen = sum(1 for m in transcript if int(m["id"]) in unseen_ids)
-    omitted = max(0, store.count_human_after(last_seen) - shown_unseen)
+    omitted = max(0, snap["unseen_count"] - shown_unseen)
 
     wake_line = None
     if not any(int(m["id"]) in unseen_ids for m in transcript):
@@ -373,12 +427,13 @@ def _run_think_loop(store, system_prompt: str, *, human_name: str, session_secon
 
     while turn < _GLOBAL_TURN_LIMIT:
         turn += 1
-        fresh = store.unseen_human(inject_after)
-        if fresh:
-            ids = ", ".join(f"#{m['id']}" for m in fresh)
-            log(f"🧠 human message arrived mid-loop {ids}")
-            messages.extend(arriving_human_messages(fresh, human_name=human_name))
-            inject_after = max(int(m["id"]) for m in fresh)
+        if turn > 1:
+            fresh = store.unseen_human(inject_after)
+            if fresh:
+                ids = ", ".join(f"#{m['id']}" for m in fresh)
+                log(f"🧠 human message arrived mid-loop {ids}")
+                messages.extend(arriving_human_messages(fresh, human_name=human_name))
+                inject_after = max(int(m["id"]) for m in fresh)
         if max_context:
             messages, budget_notes = fit_messages(messages, max_context, tools=tools)
             for note in budget_notes:
@@ -402,70 +457,87 @@ def _run_think_loop(store, system_prompt: str, *, human_name: str, session_secon
                 log(f"LLM HTTP {r.status_code}: {r.text[:250]}")
                 llm_ok = False
                 break
-            msg = r.json().get("choices", [{}])[0].get("message", {})
-            llm_ok = True
-            messages.append(msg)
-            if msg.get("tool_calls"):
-                aside = message_text(msg.get("content"))
-                if aside and _post_chat(store, aside):
-                    posted = True
-                    delivered = aside
-                for tc in msg.get("tool_calls", []):
-                    fn = tc.get("function", {})
-                    name = fn.get("name", "tool")
-                    args = _tool_args(fn)
-                    used.append(name)
-                    if name == "run_terminal":
-                        log(f"  🔧 run_terminal: {(args.get('command') or '')[:80]}")
-                    elif name == "web_search":
-                        log(f"  🔧 web_search: {(args.get('query') or '')[:80]}")
-                    elif name == "look_at_image":
-                        log(f"  🔧 look_at_image: {(args.get('source') or '')[:120]}")
-                    elif name == "attach_file":
-                        log(f"  🔧 attach_file: {(args.get('source') or '')[:120]}")
-                    elif name == "search_chat":
-                        log(f"  🔧 search_chat: {(args.get('query') or '')[:80]}")
-                    else:
-                        log(f"  🔧 {name}")
-                    if name == "plan_next_wake" and wake_reason_is_reflection(args.get("reason") or ""):
-                        # A reflection wake comes back as why the next loop
-                        # started, and the mind can schedule another one.
-                        log("🧠 ignored a reflection wake")
-                        out = json.dumps({
-                            "status": "error",
-                            "message": REFLECTION_WAKE_ERROR,
-                        })
-                    else:
-                        out = execute_tool(ctx, tc)
-                        _apply_side_effects(store, name, args)
-                    if name == "plan_next_wake":
-                        try:
-                            body = json.loads(out)
-                        except Exception:
-                            body = {}
-                        if body.get("status") == "next wake scheduled":
-                            planned_wake = True
-                    messages.append({
-                        "role": "tool",
-                        "tool_call_id": tc.get("id", ""),
-                        "content": out,
-                    })
-                _attach_pending_images(messages, ctx)
-                continue
-            reply = message_text(msg.get("content"))
-            break
+            data = r.json()
         except Exception as e:
             log("LLM exception:", e)
+            llm_ok = False
             break
+        msg, err = _extract_llm_message(data)
+        if err is not None:
+            log(f"LLM malformed response: {err}")
+            llm_ok = False
+            break
+        llm_ok = True
+        messages.append(msg)
+        if msg.get("tool_calls"):
+            aside = message_text(msg.get("content"))
+            if aside and _post_chat(store, aside):
+                posted = True
+                delivered = aside
+            for tc in msg.get("tool_calls", []):
+                fn = tc.get("function") or {}
+                name = fn.get("name") or "tool"
+                args, args_err = parse_tool_args(fn.get("arguments"))
+                safe_args = args if args is not None else {}
+                used.append(name)
+                if name == "run_terminal":
+                    log(f"  🔧 run_terminal: {_str_arg(safe_args, 'command')[:80]}")
+                elif name == "web_search":
+                    log(f"  🔧 web_search: {_str_arg(safe_args, 'query')[:80]}")
+                elif name == "look_at_image":
+                    log(f"  🔧 look_at_image: {_str_arg(safe_args, 'source')[:120]}")
+                elif name == "attach_file":
+                    log(f"  🔧 attach_file: {_str_arg(safe_args, 'source')[:120]}")
+                elif name == "search_chat":
+                    log(f"  🔧 search_chat: {_str_arg(safe_args, 'query')[:80]}")
+                else:
+                    log(f"  🔧 {name}")
+                if args_err is not None:
+                    out = json.dumps({"status": "error", "message": args_err})
+                elif name == "plan_next_wake" and wake_reason_is_reflection(_str_arg(safe_args, "reason")):
+                    # A reflection wake comes back as why the next loop
+                    # started, and the mind can schedule another one.
+                    log("🧠 ignored a reflection wake")
+                    out = json.dumps({
+                        "status": "error",
+                        "message": REFLECTION_WAKE_ERROR,
+                    })
+                else:
+                    out = execute_tool(ctx, tc)
+                    if not _is_tool_error(out):
+                        try:
+                            _apply_side_effects(store, name, safe_args)
+                        except Exception as e:
+                            log(f"🧠 side effect error for {name}: {e}")
+                if name == "plan_next_wake":
+                    try:
+                        body = json.loads(out)
+                    except Exception:
+                        body = {}
+                    if isinstance(body, dict) and body.get("status") == "next wake scheduled":
+                        planned_wake = True
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": tc.get("id") or "",
+                    "content": out,
+                })
+            _attach_pending_images(messages, ctx)
+            continue
+        reply = message_text(msg.get("content"))
+        break
     else:
         hit_step_limit = True
         log(f"🧠 step limit ({_GLOBAL_TURN_LIMIT}) reached")
 
     final = final_reply_text(reply, delivered, bool(ctx.outgoing)) if llm_ok else None
+    final_posted = False
     if final is not None and _post_chat(store, final, ctx.outgoing):
         posted = True
+        final_posted = True
     elif llm_ok and not posted:
         log("🧠 no reply this loop")
+    if ctx.outgoing and not final_posted:
+        discard_uploads(store, ctx.outgoing)
 
     if llm_ok:
         # inject_after moves when a line is shown. A later failed call sets
