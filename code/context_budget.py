@@ -49,13 +49,28 @@ def _content_tokens(content) -> int:
     return estimate_tokens(json.dumps(content, ensure_ascii=False))
 
 
+def _args_text(raw) -> str:
+    if raw is None:
+        return ""
+    if isinstance(raw, str):
+        return raw
+    try:
+        return json.dumps(raw, ensure_ascii=False)
+    except Exception:
+        return str(raw)
+
+
 def estimate_message(msg: dict) -> int:
     total = 4 + _content_tokens(msg.get("content"))
     for tc in msg.get("tool_calls") or []:
+        if not isinstance(tc, dict):
+            continue
         fn = tc.get("function") or {}
+        if not isinstance(fn, dict):
+            continue
         total += 8
         total += estimate_tokens(fn.get("name") or "")
-        total += estimate_tokens(fn.get("arguments") or "")
+        total += estimate_tokens(_args_text(fn.get("arguments")))
     return total
 
 
@@ -129,13 +144,10 @@ def _strip_images(msg: dict) -> bool:
 
 
 def _groups(messages: list) -> tuple[list, list]:
-    """Split off the system/context head from later assistant/tool rounds."""
-    if messages and messages[0].get("role") == "system":
-        head_end = 1
-        if len(messages) > 1 and messages[1].get("role") == "user":
-            head_end = 2
-    else:
-        head_end = 0
+    """Split leading system prompt from conversation and tool-call rounds."""
+    head_end = 0
+    while head_end < len(messages) and messages[head_end].get("role") == "system":
+        head_end += 1
     head = messages[:head_end]
     rest = messages[head_end:]
     groups = []
@@ -143,9 +155,8 @@ def _groups(messages: list) -> tuple[list, list]:
     while i < len(rest):
         msg = rest[i]
         if msg.get("role") == "assistant" and msg.get("tool_calls"):
-            ids = {tc.get("id") for tc in msg["tool_calls"]}
             j = i + 1
-            while j < len(rest) and rest[j].get("role") == "tool" and rest[j].get("tool_call_id") in ids:
+            while j < len(rest) and rest[j].get("role") == "tool":
                 j += 1
             groups.append(rest[i:j])
             i = j
@@ -161,9 +172,13 @@ def _summarize_group(group: list) -> str:
         role = msg.get("role")
         if role == "assistant":
             for tc in msg.get("tool_calls") or []:
+                if not isinstance(tc, dict):
+                    continue
                 fn = tc.get("function") or {}
+                if not isinstance(fn, dict):
+                    continue
                 name = fn.get("name") or "tool"
-                args = " ".join((fn.get("arguments") or "").split())[:80]
+                args = " ".join(_args_text(fn.get("arguments")).split())[:80]
                 lines.append(f"- {name}({args})" if args else f"- {name}")
             if msg.get("content") and not msg.get("tool_calls"):
                 lines.append("- assistant: " + _oneline(msg.get("content")))
@@ -331,23 +346,55 @@ def fit_messages(messages: list, max_context: int, tools=None) -> tuple[list, li
     if not over():
         return messages, _dedupe(notes)
 
-    # Last resort: clip the longest text until the estimate fits.
-    guard = 0
-    while over() and guard < 20:
-        guard += 1
-        target = None
-        target_len = 0
-        for msg in messages:
-            content = msg.get("content")
-            if isinstance(content, str) and len(content) > target_len:
-                target = msg
-                target_len = len(content)
-        if target is None or target_len < 40:
+    # Strip any remaining images before clipping text or touching the system prompt.
+    for msg in messages:
+        if msg.get("role") != "system" and _strip_images(msg):
+            notes.append("cleared remaining images")
+    if not over():
+        return messages, _dedupe(notes)
+
+    # Last resort: clip non-system text first, and only touch the system prompt
+    # if the system prompt itself still exceeds the remaining window.
+    for include_system in (False, True):
+        guard = 0
+        while over() and guard < 20:
+            guard += 1
+            slot, target_len = _longest_text_slot(messages, include_system=include_system)
+            if slot is None or target_len < 40:
+                break
+            target, part_idx, text = slot
+            room = limit - (estimate_messages(messages) - estimate_tokens(text))
+            clipped = _clip(text, max(1, room))
+            if clipped == text:
+                break
+            if part_idx is None:
+                target["content"] = clipped
+            else:
+                target["content"][part_idx] = {**target["content"][part_idx], "text": clipped}
+            notes.append("clipped prompt text to fit context")
+        if not over():
             break
-        room = limit - (estimate_messages(messages) - _content_tokens(target["content"]))
-        target["content"] = _clip(target["content"], max(1, room))
-        notes.append("clipped prompt text to fit context")
     return messages, _dedupe(notes)
+
+
+def _longest_text_slot(messages: list, *, include_system: bool):
+    best = None
+    best_len = 0
+    for msg in messages:
+        if not include_system and msg.get("role") == "system":
+            continue
+        content = msg.get("content")
+        if isinstance(content, str) and len(content) > best_len:
+            best = (msg, None, content)
+            best_len = len(content)
+        elif isinstance(content, list):
+            for idx, part in enumerate(content):
+                if isinstance(part, dict) and part.get("type") != "image_url":
+                    text = part.get("text")
+                    if isinstance(text, str) and len(text) > best_len:
+                        best = (msg, idx, text)
+                        best_len = len(text)
+    return best, best_len
 
 
 def _dedupe(notes: list[str]) -> list[str]:
