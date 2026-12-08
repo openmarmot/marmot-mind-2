@@ -49,6 +49,8 @@ _SEARCH_CHAT_TOOL = {
 
 
 def _limit(value, default: int, cap: int) -> int:
+    if isinstance(value, bool):
+        return default
     try:
         n = int(value)
     except (TypeError, ValueError):
@@ -59,7 +61,11 @@ def _limit(value, default: int, cap: int) -> int:
 def _format(messages: list, human_name: str) -> str:
     if not messages:
         return "(no messages)"
-    return "\n\n".join(render_for_model(m, human_name) for m in messages)
+    lines = []
+    for m in messages:
+        prefix = f"#{m['id']} " if m.get("id") is not None else ""
+        lines.append(prefix + render_for_model(m, human_name))
+    return "\n\n".join(lines)
 
 
 def _human_name(ctx) -> str:
@@ -76,6 +82,8 @@ def execute_read_chat(ctx, before_id=None, limit=None) -> str:
     store = getattr(ctx, "store", None) if ctx else None
     if store is None:
         return json.dumps({"status": "error", "message": "chat unavailable"})
+    if isinstance(before_id, bool):
+        return json.dumps({"status": "error", "message": "before_id must be an integer"})
     try:
         before = int(before_id) if before_id not in (None, "") else None
     except (TypeError, ValueError):

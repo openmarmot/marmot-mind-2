@@ -43,7 +43,13 @@ def display_zone():
 def _resolve_zone_name() -> str:
     candidates = []
     env = os.environ.get("TZ", "").strip()
-    if env and env not in ("local", ":local") and not env.startswith(":"):
+    if env.startswith(":"):
+        env = env[1:].strip()
+    if env.startswith("/"):
+        marker = f"{os.sep}zoneinfo{os.sep}"
+        if marker in env:
+            env = env.split(marker, 1)[1]
+    if env and env != "local":
         candidates.append(env)
     link = "/etc/localtime"
     if os.path.islink(link):
@@ -191,8 +197,10 @@ def seconds_until(value, now=None) -> float | None:
     target = parse_instant(value)
     if target is None:
         return None
-    now = now or utcnow()
-    return (target - now).total_seconds()
+    now_dt = now or utcnow()
+    if now_dt.tzinfo is None:
+        now_dt = now_dt.replace(tzinfo=timezone.utc)
+    return (target.astimezone(timezone.utc) - now_dt.astimezone(timezone.utc)).total_seconds()
 
 
 def format_duration(seconds: float) -> str:

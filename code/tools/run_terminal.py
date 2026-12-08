@@ -7,6 +7,7 @@ import subprocess
 from clock import utcnow
 
 _RUN_TERMINAL_TIMEOUT = 300
+_KILL_DRAIN_TIMEOUT = 5
 # Plain text up to this size is returned as-is. Bigger text is a file plus a preview.
 _INLINE_LIMIT = 32_000
 _PREVIEW = 2_000
@@ -322,13 +323,14 @@ def _present_stream(label: str, text: str, workdir: str) -> str:
 
 
 def execute_run_terminal(ctx, command: str) -> str:
-    if not command or not command.strip():
+    if not isinstance(command, str) or not command.strip():
         return "Error: empty command"
     workdir = (ctx.tool_calls_dir if ctx else None) or "."
     try:
         proc = subprocess.Popen(
             command,
             shell=True,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -348,9 +350,25 @@ def execute_run_terminal(ctx, command: str) -> str:
         timed_out = True
         try:
             os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            proc.kill()
-        stdout, stderr = proc.communicate()
+        except OSError:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        try:
+            stdout, stderr = proc.communicate(timeout=_KILL_DRAIN_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            for pipe in (proc.stdout, proc.stderr):
+                if pipe is not None:
+                    try:
+                        pipe.close()
+                    except OSError:
+                        pass
+            try:
+                proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                pass
+            stdout, stderr = "", ""
 
     parts = []
     if timed_out:
