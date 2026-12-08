@@ -55,6 +55,12 @@ Port: `MARMOT_PORT` or `--port` (default **5050**). Data dir: `data/` (override 
 - **`max_context`** is optional. When set, older tool rounds are shortened so a reply still fits. A think-loop reply asks for at most 32,768 tokens, and less when the prompt leaves less room than that. The request also gives back a fifth of the prompt estimate, because the server counts the rendered prompt higher than we do and rejects prompt plus `max_tokens` past its window. Think-loop requests do not send `temperature`.
 - Minds with `loop_enabled` and an LLM configured resume on startup.
 
+## UI
+
+The page is one file, `code/templates/index.html`: plain CSS and one script. No build step and no framework.
+
+Human messages are the light bubbles, aligned to the end of the thread. The mind’s messages are darker, with a border, aligned to the start. A run of messages from the same speaker shows the name once. Timestamps use the host zone from `GET /api/settings` (`time_zone`). The thread stays where the reader left it unless they are already near the bottom; “New messages” jumps down. Enter sends, Shift+Enter inserts a newline. Below 800px the window shows either the mind list or the open chat, and the settings drawer covers that pane while it is open.
+
 ## Tests
 
 ```bash

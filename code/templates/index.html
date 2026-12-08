@@ -9,19 +9,22 @@
   :root {
     --bg: #121214;
     --sidebar: #18181b;
-    --line: #2c2c31;
-    --hover: #232328;
-    --selected: #2c2c33;
-    --text: #f3f3f5;
-    --muted: #9a9aa3;
-    --faint: #6e6e78;
-    --bubble: #2a2b31;
-    --human: #f2f2f4;
-    --human-text: #1c1c1f;
-    --danger: #ff8d8d;
-    --ok: #3cba84;
+    --line: #34343c;
+    --hover: #23232a;
+    --selected: #2a2a33;
+    --text: #f4f4f6;
+    --muted: #c5c5cf;
+    --faint: #9d9da8;
+    --bubble: #2c2d34;
+    --bubble-line: #454651;
+    --human: #f4f4f6;
+    --human-text: #16161a;
+    --danger: #ffb4b4;
+    --ok: #3dcc8e;
+    --accent: #8eb0ff;
     --shadow: 0 16px 48px rgba(0, 0, 0, .45);
     --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   }
   * { box-sizing: border-box; }
   /* display:flex on .drawer and .chat would otherwise ignore the hidden attribute. */
@@ -30,11 +33,25 @@
   body {
     background: var(--bg);
     color: var(--text);
-    font: 15px/1.45 var(--font);
+    font: 15px/1.5 var(--font);
   }
   button, input, textarea { font: inherit; color: inherit; }
   button { cursor: pointer; }
   button:disabled { cursor: default; }
+  :focus { outline: none; }
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  ::placeholder { color: var(--faint); opacity: 1; }
+  ::selection { background: #3d5a99; color: #fff; }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      scroll-behavior: auto !important;
+    }
+  }
   .app { display: flex; height: 100%; min-height: 0; }
 
   .sidebar {
@@ -70,7 +87,10 @@
     padding: 8px 12px;
     outline: none;
   }
-  .search-wrap input:focus { border-color: #4a4a52; }
+  .search-wrap input:focus {
+    border-color: #8ea2cc;
+    box-shadow: 0 0 0 3px rgba(142, 176, 255, .28);
+  }
   .create {
     margin: 0 12px 8px;
     padding: 10px;
@@ -88,7 +108,12 @@
     padding: 8px 10px;
     outline: none;
   }
-  .create-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .create-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .create input[type="text"]:focus {
+    border-color: #8ea2cc;
+    box-shadow: 0 0 0 3px rgba(142, 176, 255, .28);
+  }
+  .create input[type="text"]:focus-visible { outline: none; }
   .check { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
   .list { flex: 1; overflow: auto; padding: 4px 0 8px; min-height: 0; }
   .row {
@@ -101,7 +126,8 @@
     text-align: left;
   }
   .row:hover { background: var(--hover); }
-  .row.selected { background: var(--selected); }
+  .row.selected { background: var(--selected); box-shadow: inset 3px 0 0 var(--accent); }
+  .row.selected:hover { background: #32323c; }
   .avatar {
     width: 42px; height: 42px; border-radius: 50%;
     display: inline-flex; align-items: center; justify-content: center;
@@ -126,7 +152,8 @@
   .topline .name, .who .name {
     font-weight: 640; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
-  .row time, .sub, .msg time, .quiet { color: var(--faint); font-size: 12px; }
+  .row time, .quiet { color: var(--faint); font-size: 12px; flex: none; }
+  .sub { color: var(--muted); font-size: 12px; line-height: 1.35; }
   .preview {
     color: var(--muted); font-size: 13px;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -138,14 +165,21 @@
     padding: 10px 14px;
     border-top: 1px solid var(--line);
   }
-  .me-name { flex: 1; font-weight: 600; }
+  .me-name {
+    flex: 1; width: auto; height: auto; min-width: 0;
+    justify-content: flex-start; font-weight: 600;
+    padding: 4px 6px; border-radius: 8px;
+  }
+  .me-name span {
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
 
   .main { flex: 1; min-width: 0; position: relative; display: flex; flex-direction: column; }
   .empty {
     margin: auto; max-width: 420px; text-align: center; padding: 24px;
   }
-  .empty h2 { font-size: 22px; font-weight: 650; margin: 0 0 8px; letter-spacing: -.02em; }
-  .empty p { color: var(--muted); margin: 0 0 18px; }
+  .empty h2 { font-size: 26px; font-weight: 650; margin: 0 0 8px; letter-spacing: -.02em; }
+  .empty p { color: var(--muted); margin: 0 0 18px; line-height: 1.5; }
   .empty-actions { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
   .chat { flex: 1; display: flex; flex-direction: column; min-height: 0; }
   header.bar {
@@ -153,56 +187,130 @@
     gap: 12px; padding: 12px 16px;
     border-bottom: 1px solid var(--line);
   }
-  .who { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .who { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
+  .who-text { min-width: 0; flex: 1; }
   .who .name { font-size: 16px; }
-  .sub { margin-top: 1px; }
+  .sub {
+    margin-top: 1px;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
   .bar-actions { display: flex; align-items: center; gap: 6px; flex: none; }
   .back { display: none; }
 
   .thread {
-    flex: 1; overflow: auto; padding: 18px 8vw 8px;
-    display: flex; flex-direction: column; gap: 8px;
+    flex: 1; overflow: auto; padding: 20px 24px 12px;
+    display: flex; flex-direction: column; gap: 14px;
     min-height: 0;
+    overflow-anchor: auto;
+    scrollbar-width: thin;
+    scrollbar-color: #4a4a54 transparent;
   }
   .day {
-    align-self: center; color: var(--faint); font-size: 12px;
-    margin: 8px 0 2px;
+    align-self: center;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 650;
+    background: #1c1c21;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    padding: 3px 10px;
   }
-  .earlier {
-    align-self: center; margin-bottom: 8px;
+  .earlier { align-self: center; }
+  .thread-state {
+    margin: auto;
+    max-width: 380px;
+    text-align: center;
+    color: var(--muted);
+    padding: 28px 16px;
   }
-  .msg { display: flex; flex-direction: column; max-width: min(680px, 86%); gap: 4px; }
+  .thread-state p { margin: 0 0 8px; }
+  .thread-title { color: var(--text); font-weight: 650; font-size: 16px; }
+  .skel {
+    height: 48px; border-radius: 16px; max-width: 280px;
+    margin: 0 auto 8px;
+    background: linear-gradient(90deg, #23232a, #32323c, #23232a);
+    background-size: 200% 100%;
+    animation: shimmer 1.2s ease-in-out infinite;
+  }
+  .skel.short { max-width: 180px; height: 36px; margin-left: auto; }
+  @keyframes shimmer { 50% { background-position: 100% 0; } }
+  .msg { display: flex; flex-direction: column; max-width: min(640px, 100%); gap: 3px; }
+  .msg.follow { margin-top: -8px; }
   .msg.human { align-self: flex-end; align-items: flex-end; }
   .msg.mind { align-self: flex-start; align-items: flex-start; }
+  .msg-meta {
+    display: flex; gap: 8px; align-items: baseline;
+    padding: 0 6px; color: var(--faint); font-size: 12px;
+    white-space: nowrap;
+  }
+  .msg.human .msg-meta { justify-content: flex-end; }
+  .who-label { color: var(--muted); font-weight: 650; }
   .bubble {
     padding: 10px 14px;
     border-radius: 18px;
     white-space: pre-wrap;
-    word-break: break-word;
+    overflow-wrap: anywhere;
+    line-height: 1.5;
   }
-  .msg.mind .bubble { background: var(--bubble); color: var(--text); }
-  .msg.human .bubble { background: var(--human); color: var(--human-text); }
+  .msg.mind .bubble {
+    background: var(--bubble);
+    color: var(--text);
+    border: 1px solid var(--bubble-line);
+    border-radius: 4px 18px 18px 18px;
+  }
+  .msg.mind.follow .bubble { border-radius: 18px; }
+  .msg.human .bubble {
+    background: var(--human);
+    color: var(--human-text);
+    border-radius: 18px 18px 4px 18px;
+  }
+  .msg.human.follow .bubble { border-radius: 18px; }
+  .bubble.only-media { padding: 6px; }
   .bubble p { margin: 0; }
   .bubble pre {
-    margin: 8px 0 0; padding: 8px 10px; border-radius: 8px;
-    background: rgba(0,0,0,.28); overflow: auto; font-size: 13px;
+    margin: 8px 0 0; padding: 10px 12px; border-radius: 10px;
+    background: #14141a; color: #ececf1;
+    overflow: auto; font-size: 13px; line-height: 1.45;
+    white-space: pre; overflow-wrap: normal;
   }
-  .msg.human .bubble pre { background: rgba(0,0,0,.06); }
-  .bubble code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .92em; }
-  .bubble a { color: inherit; }
-  .bubble .li { display: block; }
+  .msg.human .bubble pre { background: #e4e4ea; color: #1c1c1f; }
+  .bubble code { font-family: var(--mono); font-size: .92em; }
+  .bubble a { text-underline-offset: 2px; }
+  .msg.mind .bubble a { color: #c5d4ff; }
+  .msg.human .bubble a { color: #1a3f86; }
+  .bubble .li { display: block; padding-left: 2px; }
   .pic { display: block; margin-top: 8px; }
-  .pic img { max-width: 100%; max-height: 320px; border-radius: 12px; display: block; }
+  .bubble.only-media .pic, .bubble.only-media .pics { margin-top: 0; }
+  .pic img {
+    max-width: 100%; max-height: 320px; border-radius: 12px; display: block;
+    background: #0c0c0e; border: 1px solid rgba(255,255,255,.12);
+  }
+  .msg.human .pic img { border-color: rgba(0,0,0,.12); }
+  .pics { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 8px; }
+  .pics .pic { margin-top: 0; }
+  .pics .pic img { width: 100%; height: 160px; max-height: none; object-fit: cover; }
   .file {
-    display: flex; justify-content: space-between; gap: 12px;
-    margin-top: 8px; padding: 8px 10px; border-radius: 10px;
+    display: flex; align-items: center; gap: 10px;
+    margin-top: 8px; padding: 8px 10px; border-radius: 12px;
     text-decoration: none; color: inherit;
     background: rgba(255,255,255,.06);
+    border: 1px solid rgba(255,255,255,.1);
   }
-  .msg.human .file { background: rgba(0,0,0,.06); }
-  .file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .file-size { color: inherit; opacity: .7; flex: none; font-size: 12px; }
-  .typing { display: flex; gap: 4px; padding: 12px 16px; }
+  .msg.human .file { background: rgba(0,0,0,.05); border-color: rgba(0,0,0,.08); }
+  .file-ico {
+    width: 32px; height: 32px; border-radius: 8px; flex: none;
+    display: inline-flex; align-items: center; justify-content: center;
+    background: rgba(255,255,255,.08);
+  }
+  .msg.human .file-ico { background: rgba(0,0,0,.06); }
+  .file-copy { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+  .file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  .file-size { color: var(--muted); flex: none; font-size: 12px; font-weight: 500; }
+  .msg.human .file-size { color: #3f3f48; }
+  .typing { display: flex; gap: 4px; padding: 12px 16px; align-items: center; }
   .typing i {
     width: 7px; height: 7px; border-radius: 50%; background: #bdbdc6;
     animation: blink 1.2s infinite;
@@ -229,21 +337,46 @@
     border-radius: 26px;
     padding: 6px;
   }
+  .composer:focus-within {
+    border-color: #7d92c4;
+    box-shadow: 0 0 0 3px rgba(142, 176, 255, .28);
+  }
   .composer textarea {
     flex: 1; resize: none; border: 0; outline: none;
     background: transparent; padding: 8px 6px;
     max-height: 160px; min-height: 24px;
+    line-height: 1.45;
   }
+  .composer textarea:focus-visible { outline: none; }
   .plus, .send {
     width: 36px; height: 36px; border-radius: 50%; border: 0;
     display: inline-flex; align-items: center; justify-content: center;
     flex: none;
   }
-  .plus { background: transparent; font-size: 22px; line-height: 1; }
+  .plus { background: transparent; color: var(--text); }
   .plus:hover { background: #2a2a30; }
-  .send { background: var(--human); color: var(--human-text); font-size: 16px; font-weight: 700; }
-  .send:disabled { opacity: .35; }
-  .hint { color: var(--faint); font-size: 12px; margin: 6px 12px 0; min-height: 1em; }
+  .send { background: var(--human); color: var(--human-text); }
+  .send:disabled { opacity: .4; }
+  .send .spin { display: none; }
+  .send.is-busy svg { display: none; }
+  .send.is-busy .spin {
+    display: block; width: 14px; height: 14px; border-radius: 50%;
+    border: 2px solid #1c1c1f; border-right-color: transparent;
+    animation: spin .7s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .hint-row { min-height: 1.3em; margin: 6px 12px 0; }
+  .hint { color: var(--faint); font-size: 12px; margin: 0; }
+  .hint.error { color: var(--danger); }
+  .jump {
+    align-self: center;
+    margin: 0 0 4px;
+    border: 0; border-radius: 999px;
+    background: var(--human); color: var(--human-text);
+    font-weight: 650; font-size: 13px;
+    padding: 6px 12px;
+    box-shadow: 0 8px 24px rgba(0,0,0,.35);
+  }
 
   .btn {
     border: 0; border-radius: 999px; padding: 8px 14px; font-weight: 600;
@@ -275,13 +408,21 @@
     letter-spacing: .06em; text-transform: uppercase;
   }
   .drawer header h2 { margin: 0; font-size: 16px; }
-  .drawer .body { overflow: auto; padding: 16px; display: flex; flex-direction: column; gap: 16px; }
-  .field { display: flex; flex-direction: column; gap: 6px; color: var(--muted); font-size: 12px; }
+  .drawer .body {
+    overflow: auto; padding: 16px 16px 24px;
+    display: flex; flex-direction: column; gap: 18px;
+    scrollbar-width: thin; scrollbar-color: #4a4a54 transparent;
+  }
+  .field { display: flex; flex-direction: column; gap: 6px; color: var(--muted); font-size: 13px; font-weight: 600; }
   .field input {
     background: #121214; border: 1px solid var(--line); border-radius: 10px;
-    padding: 10px 12px; outline: none; font-size: 14px; color: var(--text);
+    padding: 10px 12px; outline: none; font-size: 14px; color: var(--text); font-weight: 450;
   }
-  .field input:focus { border-color: #4a4a52; }
+  .field input:focus {
+    border-color: #8ea2cc;
+    box-shadow: 0 0 0 3px rgba(142, 176, 255, .28);
+  }
+  .field input:focus-visible { outline: none; }
   .row-btns { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
   .stats {
     display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
@@ -291,36 +432,61 @@
   }
   .stat b { display: block; font-size: 15px; font-weight: 640; }
   .stat span { color: var(--faint); font-size: 12px; }
+  #mind-stats { display: flex; flex-direction: column; gap: 22px; }
+  .muted:empty { display: none; }
   .block { display: flex; flex-direction: column; gap: 6px; }
-  .block h3 { margin: 0; font-size: 12px; color: var(--faint); font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+  .block h3 { margin: 0; font-size: 12px; color: var(--muted); font-weight: 650; letter-spacing: .04em; text-transform: uppercase; }
+  .note, .muted, .block p {
+    margin: 0;
+  }
   .note {
-    margin: 0; white-space: pre-wrap; color: var(--text); font-size: 14px;
+    white-space: pre-wrap; color: var(--text); font-size: 14px;
   }
   .activity { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
-  .activity li { font-size: 13px; }
-  .activity time { display: block; }
-  .muted { color: var(--muted); }
+  .activity li { font-size: 13px; display: flex; flex-direction: column; gap: 2px; }
+  .activity time { display: block; color: var(--faint); font-size: 12px; }
+  .muted { color: var(--muted); margin: 0; }
   .keyline { display: flex; gap: 8px; align-items: center; }
   .keyline input { flex: 1; }
+  .banner {
+    position: fixed; z-index: 8; top: 12px; left: 50%;
+    transform: translateX(-50%);
+    max-width: min(480px, calc(100% - 24px));
+    background: #3a2a2a; color: #ffd7d7;
+    border: 1px solid #6e4040; border-radius: 12px;
+    padding: 8px 12px; font-size: 13px; font-weight: 600;
+  }
   .drop {
-    display: none; position: absolute; inset: 12px; z-index: 6;
-    border: 2px dashed #8d8d96; border-radius: 16px;
-    background: rgba(18, 18, 20, .88);
+    display: none; position: fixed; inset: 12px; z-index: 6;
+    border: 2px dashed #b9b9c2; border-radius: 16px;
+    background: rgba(18, 18, 20, .9);
     align-items: center; justify-content: center;
-    font-size: 16px; color: var(--text);
+    font-size: 16px; font-weight: 600; color: var(--text);
   }
   body.drag .drop { display: flex; }
   #toast {
-    position: absolute; bottom: 24px; left: 50%; transform: translateX(-50%);
-    background: #f2f2f4; color: #1c1c1f;
+    position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
+    max-width: calc(100% - 32px);
+    background: #f4f4f6; color: #16161a;
     padding: 8px 14px; border-radius: 999px;
-    font-size: 13px; font-weight: 600; z-index: 7;
+    font-size: 13px; font-weight: 650; z-index: 9;
+    box-shadow: var(--shadow);
   }
+  .list, .drawer .body { scrollbar-width: thin; scrollbar-color: #4a4a54 transparent; }
   @media (max-width: 800px) {
-    .sidebar { width: 100%; }
+    .sidebar { width: 100%; border-right: 0; }
+    .app:not(.chatting) .main { display: none; }
     .app.chatting .sidebar { display: none; }
     .app.chatting .back { display: inline-flex; }
+    .app:not(.chatting).drawer-open .sidebar { display: none; }
+    .app:not(.chatting).drawer-open .main { display: flex; }
+    .app { overflow-x: hidden; }
+    .sidebar { max-width: 100%; min-width: 0; }
+    .app.drawer-open .drawer { width: 100%; }
     .thread { padding: 16px 12px 8px; }
+    .composer-wrap { padding: 8px 10px max(12px, env(safe-area-inset-bottom)); }
+    .msg { max-width: 92%; }
+    .empty { padding: 24px 16px; }
   }
 </style>
 </head>
@@ -329,7 +495,7 @@
   <aside class="sidebar">
     <div class="brand">
       <h1>Marmot</h1>
-      <button class="icon-btn" id="new-mind" type="button" aria-label="New mind" title="New mind">
+      <button class="icon-btn" id="new-mind" type="button" aria-label="New mind" title="New mind" aria-expanded="false" aria-controls="create-form">
         <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
           <path d="M9 3v12M3 9h12" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
         </svg>
@@ -342,13 +508,16 @@
       <input id="create-name" type="text" placeholder="Name" maxlength="32" autocomplete="off" aria-label="Mind name">
       <div class="create-row">
         <label class="check"><input id="create-start" type="checkbox" checked> Start the loop</label>
-        <button class="btn small" type="submit">Create</button>
+        <span class="row-btns">
+          <button class="btn ghost small" id="create-cancel" type="button">Cancel</button>
+          <button class="btn small" type="submit">Create</button>
+        </span>
       </div>
     </form>
-    <div class="list" id="list"></div>
+    <div class="list" id="list" aria-label="Minds"></div>
     <div class="me">
-      <span class="avatar xs" id="me-avatar">Y</span>
-      <button class="me-name icon-btn" id="me-name" type="button" style="width:auto; justify-content:flex-start; font-weight:600;">You</button>
+      <span class="avatar xs" id="me-avatar" aria-hidden="true">Y</span>
+      <button class="me-name icon-btn" id="me-name" type="button">You</button>
       <button class="icon-btn" id="open-defaults" type="button" aria-label="Defaults" title="Defaults">
         <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
           <circle cx="9" cy="9" r="2.2" stroke="currentColor" stroke-width="1.5"/>
@@ -371,9 +540,13 @@
     <div class="chat" id="chat" hidden>
       <header class="bar">
         <div class="who">
-          <button class="icon-btn back" id="back" type="button" aria-label="All minds">‹</button>
-          <span class="avatar sm" id="head-avatar">A</span>
-          <div style="min-width:0">
+          <button class="icon-btn back" id="back" type="button" aria-label="All minds">
+            <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+              <path d="M11 4L6 9l5 5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </button>
+          <span class="avatar sm" id="head-avatar" aria-hidden="true">A</span>
+          <div class="who-text">
             <div class="name" id="head-name">Mind</div>
             <div class="sub" id="head-sub"></div>
           </div>
@@ -388,20 +561,33 @@
           </button>
         </div>
       </header>
-      <div class="thread" id="thread"></div>
+      <div class="thread" id="thread" aria-label="Conversation"></div>
+      <button class="jump" id="jump" type="button" hidden>New messages</button>
       <div class="composer-wrap">
         <div class="pending" id="pending"></div>
         <form class="composer" id="composer">
-          <button class="plus" id="attach" type="button" aria-label="Attach images or files">+</button>
-          <textarea id="text" rows="1" placeholder="Message"></textarea>
-          <button class="send" id="send" type="submit" aria-label="Send" disabled>↑</button>
+          <button class="plus" id="attach" type="button" aria-label="Attach images or files">
+            <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+              <path d="M9 3.5v11M3.5 9h11" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+            </svg>
+          </button>
+          <textarea id="text" rows="1" placeholder="Message" aria-label="Message" enterkeyhint="send"></textarea>
+          <button class="send" id="send" type="submit" aria-label="Send" disabled>
+            <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+              <path d="M9 14V4M4.5 8.5L9 4l4.5 4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span class="spin" aria-hidden="true"></span>
+          </button>
           <input id="file" type="file" multiple hidden>
         </form>
-        <div class="hint" id="hint"></div>
+        <div class="hint-row">
+          <p class="hint" id="hint">Enter to send · Shift+Enter for a new line</p>
+          <p class="hint error" id="send-error" role="alert" hidden></p>
+        </div>
       </div>
     </div>
 
-    <aside class="drawer" id="drawer" hidden>
+    <aside class="drawer" id="drawer" hidden role="dialog" aria-modal="true" aria-labelledby="drawer-title">
       <header>
         <div class="drawer-heading">
           <p class="drawer-kicker" id="drawer-kicker" hidden>This mind</p>
@@ -461,10 +647,11 @@
         </div>
       </div>
     </aside>
-    <div class="drop" id="drop">Drop images or files</div>
-    <div id="toast" hidden></div>
   </section>
 </div>
+<div class="banner" id="banner" role="status" aria-live="polite" hidden></div>
+<div class="drop" id="drop">Drop images or files</div>
+<div id="toast" role="status" aria-live="polite" hidden></div>
 
 <script>
 let timeZone = "";
@@ -481,12 +668,23 @@ const state = {
   sending: false,
   search: "",
   drawer: null,
+  drawerReturn: null,
   listSig: "",
   threadSig: "",
-  stick: false,
+  domIds: null,
+  domHasEarlier: false,
+  domThinking: false,
+  loading: false,
+  loadError: "",
+  pinned: true,
+  unseen: 0,
+  scrollMode: "",
 };
 
 let drawerMind = "";
+let threadGen = 0;
+let ignoreScroll = false;
+const KEY_HINT = "Enter to send · Shift+Enter for a new line";
 
 const $ = (id) => document.getElementById(id);
 
@@ -509,7 +707,7 @@ function initial(name) {
 
 function avatarHtml(name, size, running, thinking) {
   const dot = running ? `<i class="dot${thinking ? " thinking" : ""}"></i>` : "";
-  return `<span class="avatar ${size || ""}" style="background:${colorFor(name)}">${escapeHtml(initial(name))}${dot}</span>`;
+  return `<span class="avatar ${size || ""}" style="background:${colorFor(name)}" aria-hidden="true">${escapeHtml(initial(name))}${dot}</span>`;
 }
 
 function zoneOpts(extra) {
@@ -629,16 +827,23 @@ function current() {
   return state.minds.find((m) => m.username === state.selected) || null;
 }
 
+function fenceBody(raw) {
+  let code = raw.replace(/^\n/, "").replace(/\n$/, "");
+  const nl = code.indexOf("\n");
+  const lang = /^(python|py|js|javascript|ts|typescript|bash|sh|shell|json|html|css|sql|go|rust|ruby|rb|java|c|cpp|cc|text|txt|md|markdown|yaml|yml|xml|diff|ini|toml)$/i;
+  if (nl > 0 && lang.test(code.slice(0, nl))) code = code.slice(nl + 1);
+  return code;
+}
+
 function renderText(raw) {
-  const escaped = escapeHtml(raw || "");
+  const escaped = escapeHtml(String(raw || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n"));
   const chunks = [];
   const re = /```([\s\S]*?)```/g;
   let last = 0;
   let match;
   while ((match = re.exec(escaped))) {
     chunks.push(inlineFormat(escaped.slice(last, match.index)));
-    const code = match[1].replace(/^\n|\n$/g, "");
-    chunks.push(`<pre><code>${code}</code></pre>`);
+    chunks.push(`<pre tabindex="0"><code>${fenceBody(match[1])}</code></pre>`);
     last = match.index + match[0].length;
   }
   chunks.push(inlineFormat(escaped.slice(last)));
@@ -674,22 +879,32 @@ function renderList() {
   if (sig === state.listSig) return;
   state.listSig = sig;
   const list = $("list");
+  const focused = document.activeElement && document.activeElement.dataset
+    ? document.activeElement.dataset.name : "";
   if (!rows.length) {
-    list.innerHTML = `<div class="empty-list">${state.minds.length ? "No matches." : "No minds yet."}</div>`;
+    const copy = state.minds.length
+      ? "No matches."
+      : "No minds yet. Use + to create one.";
+    list.innerHTML = `<div class="empty-list">${copy}</div>`;
     return;
   }
   list.innerHTML = rows.map((m) => {
     const preview = (m.preview && m.preview.text) || "No messages yet";
     const stamp = m.preview ? listStamp(m.preview.at) : "";
-    const sel = m.username === state.selected ? " selected" : "";
-    return `<button class="row${sel}" type="button" data-name="${escapeHtml(m.username)}">
+    const sel = m.username === state.selected;
+    const full = m.preview ? fullStamp(m.preview.at) : "";
+    return `<button class="row${sel ? " selected" : ""}" type="button" data-name="${escapeHtml(m.username)}" aria-current="${sel ? "true" : "false"}">
       ${avatarHtml(m.username, "", m.loop_running, m.thinking)}
       <span class="meta">
-        <span class="topline"><span class="name">${escapeHtml(m.username)}</span><time>${escapeHtml(stamp)}</time></span>
+        <span class="topline"><span class="name">${escapeHtml(m.username)}</span><time${full ? ` datetime="${escapeHtml(m.preview.at)}" title="${escapeHtml(full)}"` : ""}>${escapeHtml(stamp)}</time></span>
         <span class="preview">${escapeHtml(preview)}</span>
       </span>
     </button>`;
   }).join("");
+  if (focused) {
+    const again = list.querySelector(`[data-name="${CSS.escape(focused)}"]`);
+    if (again) again.focus();
+  }
 }
 
 function subtitle(m) {
@@ -712,8 +927,10 @@ function updateChrome() {
   $("chat").hidden = !chatting;
   const me = state.settings.display_name || "You";
   $("me-name").textContent = me;
+  $("me-name").setAttribute("aria-label", me + ", edit your name");
   $("me-avatar").textContent = initial(me);
   $("me-avatar").style.background = colorFor(me);
+  document.title = m ? (m.username + " · Marmot") : "Marmot";
   if (!m) {
     if (state.drawer === "mind") closeDrawer();
     return;
@@ -727,10 +944,13 @@ function updateChrome() {
     avatar.appendChild(dot);
   }
   $("head-name").textContent = m.username;
-  $("head-sub").textContent = subtitle(m);
+  const sub = subtitle(m);
+  $("head-sub").textContent = sub;
+  $("head-sub").title = sub;
   const start = $("head-start");
   start.hidden = m.loop_running || m.thinking;
   $("text").placeholder = "Message " + m.username;
+  $("text").setAttribute("aria-label", "Message " + m.username);
   $("open-settings").title = m.username + "’s settings";
   $("open-settings").setAttribute("aria-label", m.username + "’s settings");
   if (state.drawer === "mind") {
@@ -742,67 +962,221 @@ function updateChrome() {
   }
 }
 
-function renderThread() {
-  const el = $("thread");
-  const m = current();
-  const sig = JSON.stringify({
-    ids: state.messages.map((msg) => msg.id),
-    hasEarlier: state.hasEarlier,
-    thinking: Boolean(m && m.thinking),
-  });
-  if (sig === state.threadSig && !state.stick) return;
-  state.threadSig = sig;
-  const stick = state.stick || nearBottom(el);
-  const prevTop = el.scrollTop;
-  const prevHeight = el.scrollHeight;
-  const parts = [];
-  if (state.hasEarlier) {
-    parts.push(`<button class="btn ghost small earlier" id="earlier" type="button">Earlier messages</button>`);
+function fileIcon() {
+  return `<svg class="file-svg" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 1.5h5L12.5 5V14a.5.5 0 0 1-.5.5H4a.5.5 0 0 1-.5-.5V2a.5.5 0 0 1 .5-.5z" stroke="currentColor" stroke-width="1.3"/><path d="M9 1.5V5h3.5" stroke="currentColor" stroke-width="1.3"/></svg>`;
+}
+
+function picLink(att) {
+  const name = att.name || "image";
+  return `<a class="pic" href="${escapeHtml(att.url)}" target="_blank" rel="noreferrer"><img alt="${escapeHtml(name)}" src="${escapeHtml(att.url)}"></a>`;
+}
+
+function attachmentsHtml(atts) {
+  const images = atts.filter((att) => att.kind === "image");
+  const files = atts.filter((att) => att.kind !== "image");
+  let html = "";
+  if (images.length === 1) html += picLink(images[0]);
+  else if (images.length) html += `<div class="pics">${images.map(picLink).join("")}</div>`;
+  for (const att of files) {
+    html += `<a class="file" href="${escapeHtml(att.url)}" download="${escapeHtml(att.name)}"><span class="file-ico">${fileIcon()}</span><span class="file-copy"><span class="file-name">${escapeHtml(att.name)}</span><span class="file-size">${formatBytes(att.bytes)}</span></span></a>`;
   }
-  let lastDay = "";
-  for (const msg of state.messages) {
+  return html;
+}
+
+function typingHtml() {
+  const name = (current() && current().username) || "Mind";
+  return `<div class="msg mind typing-row"><div class="bubble typing" role="status" aria-label="${escapeHtml(name)} is thinking"><i></i><i></i><i></i></div></div>`;
+}
+
+function messagesMarkup(messages, prevAuthor, prevDay) {
+  const you = state.settings.display_name || "You";
+  const mindName = (current() && current().username) || "Mind";
+  let lastAuthor = prevAuthor || "";
+  let lastDay = prevDay || "";
+  const parts = [];
+  for (const msg of messages) {
     const day = dayLabel(msg.created_at);
     if (day && day !== lastDay) {
       parts.push(`<div class="day">${escapeHtml(day)}</div>`);
       lastDay = day;
+      lastAuthor = "";
     }
-    const who = msg.author === "human" ? "human" : "mind";
-    const files = (msg.attachments || []).map((att) => {
-      if (att.kind === "image") {
-        return `<a class="pic" href="${escapeHtml(att.url)}" target="_blank" rel="noreferrer"><img alt="${escapeHtml(att.name)}" src="${escapeHtml(att.url)}"></a>`;
-      }
-      return `<a class="file" href="${escapeHtml(att.url)}" download="${escapeHtml(att.name)}"><span class="file-name">${escapeHtml(att.name)}</span><span class="file-size">${formatBytes(att.bytes)}</span></a>`;
-    }).join("");
+    const human = msg.author === "human";
+    const lead = msg.author !== lastAuthor;
+    lastAuthor = msg.author;
+    const label = human ? you : mindName;
+    const full = fullStamp(msg.created_at);
+    const atts = msg.attachments || [];
     const body = msg.text ? renderText(msg.text) : "";
-    parts.push(`<div class="msg ${who}"><div class="bubble">${body}${files}</div><time>${escapeHtml(timeShort(msg.created_at))}</time></div>`);
+    const media = attachmentsHtml(atts);
+    const bubbleClass = "bubble" + (atts.some((att) => att.kind === "image") ? " has-pic" : "") + (!body ? " only-media" : "");
+    parts.push(
+      `<article class="msg ${human ? "human" : "mind"}${lead ? "" : " follow"}" aria-label="${escapeHtml(label + (full ? ", " + full : ""))}">` +
+      `<div class="msg-meta">${lead ? `<span class="who-label">${escapeHtml(label)}</span>` : ""}<time datetime="${escapeHtml(msg.created_at)}" title="${escapeHtml(full)}">${escapeHtml(timeShort(msg.created_at))}</time></div>` +
+      `<div class="${bubbleClass}">${body}${media}</div></article>`
+    );
   }
-  if (m && m.thinking) {
-    parts.push(`<div class="msg mind"><div class="bubble typing" aria-label="Thinking"><i></i><i></i><i></i></div></div>`);
+  return parts.join("");
+}
+
+function emptyThreadHtml(m) {
+  const name = m ? m.username : "This mind";
+  let detail = "Say something. It will be here when you come back.";
+  if (m && !m.llm_ready) detail = name + " has no model yet. Set one in settings, then start the loop.";
+  else if (m && !m.loop_running) detail = name + " is stopped. Messages wait here until you start it.";
+  else if (m) detail = "Say something. " + name + " reads it on the next wake.";
+  return `<div class="thread-state"><p class="thread-title">No messages yet</p><p>${escapeHtml(detail)}</p></div>`;
+}
+
+function threadInnerHtml(m, thinking) {
+  if (state.loading && !state.messages.length) {
+    return `<div class="thread-state" role="status"><div class="skel"></div><div class="skel short"></div><p>Loading messages…</p></div>`;
   }
-  if (!state.messages.length && !(m && m.thinking)) {
-    parts.push(`<div class="day">No messages yet</div>`);
+  if (state.loadError && !state.messages.length) {
+    return `<div class="thread-state" role="alert"><p class="thread-title">Couldn’t load messages</p><p>${escapeHtml(state.loadError)}</p><button class="btn ghost small" id="retry-load" type="button">Retry</button></div>`;
   }
-  el.innerHTML = parts.join("");
-  if (stick) el.scrollTop = el.scrollHeight;
-  else el.scrollTop = prevTop + (el.scrollHeight - prevHeight);
-  state.stick = false;
+  if (!state.messages.length && !thinking) return emptyThreadHtml(m);
+  if (!state.messages.length && thinking) return typingHtml();
+  const parts = [];
+  if (state.hasEarlier) {
+    parts.push(`<button class="btn ghost small earlier" id="earlier" type="button">Earlier messages</button>`);
+  }
+  parts.push(messagesMarkup(state.messages, "", ""));
+  if (thinking) parts.push(typingHtml());
+  return parts.join("");
+}
+
+function applyScroll(el, mode, prevTop, prevHeight) {
+  ignoreScroll = true;
+  if (mode === "bottom") el.scrollTop = el.scrollHeight;
+  else if (mode === "anchor") el.scrollTop = prevTop + (el.scrollHeight - prevHeight);
+  else el.scrollTop = prevTop;
+  ignoreScroll = false;
+}
+
+function sameIds(a, b) {
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+function renderThread() {
+  const el = $("thread");
+  const m = current();
+  const thinking = Boolean(m && m.thinking);
+  const ids = state.messages.map((msg) => msg.id);
+  const sig = JSON.stringify({
+    ids,
+    hasEarlier: state.hasEarlier,
+    thinking,
+    loading: Boolean(state.loading && !state.messages.length),
+    loadError: state.loadError || "",
+    name: state.settings.display_name || "",
+    ready: Boolean(m && m.llm_ready),
+    running: Boolean(m && m.loop_running),
+  });
+  if (sig === state.threadSig && !state.scrollMode) return;
+  const mode = state.scrollMode || (state.pinned || nearBottom(el) ? "bottom" : "preserve");
+  const prevTop = el.scrollTop;
+  const prevHeight = el.scrollHeight;
+  const prefix = state.domIds
+    && ids.length > state.domIds.length
+    && state.domIds.every((id, i) => id === ids[i]);
+  const canAppend = prefix
+    && !state.loading
+    && !state.loadError
+    && state.domHasEarlier === state.hasEarlier
+    && el.querySelector(".msg");
+  const thinkingOnly = !state.loading && !state.loadError
+    && sameIds(state.domIds, ids)
+    && state.domHasEarlier === state.hasEarlier
+    && thinking !== state.domThinking
+    && el.querySelector(".msg");
+  if (canAppend) {
+    const start = state.domIds.length;
+    const prev = state.messages[start - 1];
+    const html = messagesMarkup(
+      state.messages.slice(start),
+      prev ? prev.author : "",
+      prev ? dayLabel(prev.created_at) : "",
+    );
+    const typing = el.querySelector(".typing-row");
+    if (typing) typing.remove();
+    if (html) el.insertAdjacentHTML("beforeend", html);
+    if (thinking) el.insertAdjacentHTML("beforeend", typingHtml());
+  } else if (thinkingOnly) {
+    const typing = el.querySelector(".typing-row");
+    if (thinking && !typing) el.insertAdjacentHTML("beforeend", typingHtml());
+    else if (!thinking && typing) typing.remove();
+  } else {
+    el.innerHTML = threadInnerHtml(m, thinking);
+  }
+  applyScroll(el, mode, prevTop, prevHeight);
+  state.threadSig = sig;
+  state.domIds = ids.slice();
+  state.domHasEarlier = state.hasEarlier;
+  state.domThinking = thinking;
+  state.scrollMode = "";
+  el.setAttribute("aria-busy", state.loading && !state.messages.length ? "true" : "false");
 }
 
 function nearBottom(el) {
-  return el.scrollHeight - el.scrollTop - el.clientHeight < 90;
+  return el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+}
+
+function updateJump() {
+  const btn = $("jump");
+  if (!btn) return;
+  if (!state.unseen || state.pinned) {
+    btn.hidden = true;
+    return;
+  }
+  btn.hidden = false;
+  btn.textContent = state.unseen === 1 ? "New message" : (state.unseen + " new messages");
+}
+
+function setHint(text, isError) {
+  const hint = $("hint");
+  const err = $("send-error");
+  if (isError && text) {
+    hint.hidden = true;
+    err.hidden = false;
+    err.textContent = text;
+    return;
+  }
+  err.hidden = true;
+  err.textContent = "";
+  hint.hidden = false;
+  hint.textContent = text || KEY_HINT;
+}
+
+function setOffline(text) {
+  const el = $("banner");
+  if (!text) {
+    el.hidden = true;
+    el.textContent = "";
+    return;
+  }
+  el.hidden = false;
+  el.textContent = text;
 }
 
 function renderPending() {
   $("pending").innerHTML = state.pending.map((item) => {
-    const thumb = item.url ? `<img alt="" src="${item.url}">` : `<span class="avatar xs" style="background:#3a3a42;color:#fff">F</span>`;
-    return `<div class="chip">${thumb}<span class="file-name">${escapeHtml(item.file.name)}</span><button type="button" data-id="${item.id}" aria-label="Remove">✕</button></div>`;
+    const thumb = item.url
+      ? `<img alt="" src="${item.url}">`
+      : `<span class="file-ico" aria-hidden="true">${fileIcon()}</span>`;
+    return `<div class="chip">${thumb}<span class="file-name">${escapeHtml(item.file.name)}</span><button type="button" data-id="${item.id}" aria-label="Remove ${escapeHtml(item.file.name)}">✕</button></div>`;
   }).join("");
   syncSend();
 }
 
 function syncSend() {
   const text = $("text").value.trim();
-  $("send").disabled = state.sending || (!text && !state.pending.length);
+  const send = $("send");
+  send.disabled = state.sending || (!text && !state.pending.length);
+  send.classList.toggle("is-busy", state.sending);
+  send.setAttribute("aria-label", state.sending ? "Sending" : "Send");
 }
 
 function personalityMeta(m) {
@@ -855,8 +1229,8 @@ function renderMindStats() {
     <div class="block">
       <h3>Schedule</h3>
       <p class="note">${escapeHtml(m.next_wake_after ? fullStamp(m.next_wake_after) : "No wake set")}${m.next_wake_reason ? " — " + escapeHtml(m.next_wake_reason) : ""}</p>
-      <p class="muted">${escapeHtml(m.wake_reason ? "Last wake: " + m.wake_reason : "")}</p>
-      <p class="muted">${escapeHtml(m.last_loop_status ? "Last loop: " + m.last_loop_status : "")}</p>
+      ${m.wake_reason ? `<p class="muted">${escapeHtml("Last wake: " + m.wake_reason)}</p>` : ""}
+      ${m.last_loop_status ? `<p class="muted">${escapeHtml("Last loop: " + m.last_loop_status)}</p>` : ""}
     </div>
     <div class="block"><h3>Lately</h3><ul class="activity">${activity}</ul></div>
     ${personalityBlock(m)}
@@ -899,8 +1273,10 @@ function fillMindDrawer(m) {
 }
 
 function openDrawer(which) {
+  if (!state.drawer) state.drawerReturn = document.activeElement;
   state.drawer = which;
   $("drawer").hidden = false;
+  $("app").classList.add("drawer-open");
   $("drawer-defaults").hidden = which !== "defaults";
   $("drawer-mind").hidden = which !== "mind";
   markDrawerButtons();
@@ -914,18 +1290,24 @@ function openDrawer(which) {
     $("d-context").value = s.max_context || "";
     $("d-brave").value = "";
     $("d-brave").placeholder = s.brave_api_key_set ? "Key saved — type to replace" : "optional";
+    $("d-name").focus();
   } else if (which === "mind") {
     const m = current();
     if (!m) return closeDrawer();
     fillMindDrawer(m);
+    $("m-url").focus();
   }
 }
 
 function closeDrawer() {
+  const back = state.drawerReturn;
   state.drawer = null;
+  state.drawerReturn = null;
   drawerMind = "";
   $("drawer").hidden = true;
+  $("app").classList.remove("drawer-open");
   markDrawerButtons();
+  if (back && typeof back.focus === "function" && document.contains(back)) back.focus();
 }
 
 function toggleDrawer(which) {
@@ -941,6 +1323,9 @@ async function refreshMinds() {
     localStorage.removeItem("marmot.selected");
     state.messages = [];
     state.threadSig = "";
+    state.domIds = null;
+    state.unseen = 0;
+    updateJump();
   }
   renderList();
   updateChrome();
@@ -957,14 +1342,19 @@ async function loadSettings() {
   state.listSig = "";
   state.threadSig = "";
   updateChrome();
+  if (state.messages.length) renderThread();
 }
 
 async function selectMind(name) {
   if (state.selected !== name) {
     state.messages = [];
     state.threadSig = "";
+    state.domIds = null;
     state.hasEarlier = false;
-    state.stick = true;
+    state.loadError = "";
+    state.pinned = true;
+    state.unseen = 0;
+    updateJump();
   }
   state.selected = name;
   localStorage.setItem("marmot.selected", name);
@@ -972,22 +1362,55 @@ async function selectMind(name) {
   renderList();
   updateChrome();
   await loadInitial();
+  if (state.selected !== name) return;
+  if (!window.matchMedia("(min-width: 801px)").matches) return;
+  const ae = document.activeElement;
+  if (ae && ae.closest && ae.closest(".drawer")) return;
+  $("text").focus();
 }
 
 async function loadInitial() {
-  if (!state.selected) return;
-  const data = await api(`/api/minds/${encodeURIComponent(state.selected)}/messages?limit=60`);
-  state.messages = data.messages || [];
-  state.hasEarlier = Boolean(data.has_earlier);
-  state.messageCount = data.count || 0;
-  state.stick = true;
-  state.threadSig = "";
-  renderThread();
+  const name = state.selected;
+  if (!name) return;
+  const gen = ++threadGen;
+  const showSpinner = state.messages.length === 0;
+  if (showSpinner) {
+    state.loading = true;
+    state.loadError = "";
+    state.scrollMode = "bottom";
+    state.pinned = true;
+    renderThread();
+  }
+  try {
+    const data = await api(`/api/minds/${encodeURIComponent(name)}/messages?limit=60`);
+    if (gen !== threadGen || state.selected !== name) return;
+    state.loading = false;
+    state.loadError = "";
+    state.messages = data.messages || [];
+    state.hasEarlier = Boolean(data.has_earlier);
+    state.messageCount = data.count || 0;
+    state.pinned = true;
+    state.unseen = 0;
+    state.scrollMode = "bottom";
+    updateJump();
+    renderThread();
+  } catch (err) {
+    if (gen !== threadGen || state.selected !== name) return;
+    state.loading = false;
+    if (!state.messages.length) {
+      state.loadError = err.message || "Could not load messages";
+      state.scrollMode = "bottom";
+      renderThread();
+      return;
+    }
+    throw err;
+  }
 }
 
 async function pollMessages() {
   const m = current();
   if (!m) return;
+  const name = m.username;
   if (m.message_count < state.messageCount) {
     await loadInitial();
     return;
@@ -1000,29 +1423,46 @@ async function pollMessages() {
     return;
   }
   if ((m.latest_message_id || 0) <= after) return;
-  const data = await api(`/api/minds/${encodeURIComponent(state.selected)}/messages?after=${after}&limit=100`);
+  const data = await api(`/api/minds/${encodeURIComponent(name)}/messages?after=${after}&limit=100`);
+  if (state.selected !== name) return;
   const seen = new Set(state.messages.map((msg) => msg.id));
-  let added = false;
+  let addedCount = 0;
   for (const msg of data.messages || []) {
     if (!seen.has(msg.id)) {
       state.messages.push(msg);
-      added = true;
+      addedCount += 1;
     }
   }
   state.messages.sort((a, b) => a.id - b.id);
   state.messageCount = m.message_count;
-  if (added) {
-    state.threadSig = "";
-    if (nearBottom($("thread"))) state.stick = true;
-    renderThread();
+  if (!addedCount) return;
+  const el = $("thread");
+  if (state.pinned || nearBottom(el)) {
+    state.pinned = true;
+    state.unseen = 0;
+    state.scrollMode = "bottom";
+  } else {
+    state.scrollMode = "preserve";
+    state.unseen += addedCount;
   }
+  updateJump();
+  renderThread();
 }
 
 function showCreate() {
-  $("create-form").hidden = false;
-  const ready = Boolean(state.settings.llm_base_url && state.settings.llm_model);
-  $("create-start").checked = ready;
+  const form = $("create-form");
+  const wasHidden = form.hidden;
+  form.hidden = false;
+  $("new-mind").setAttribute("aria-expanded", "true");
+  if (wasHidden && !$("create-name").value) {
+    $("create-start").checked = Boolean(state.settings.llm_base_url && state.settings.llm_model);
+  }
   $("create-name").focus();
+}
+
+function hideCreate() {
+  $("create-form").hidden = true;
+  $("new-mind").setAttribute("aria-expanded", "false");
 }
 
 function addFiles(files) {
@@ -1056,33 +1496,46 @@ function clearPending() {
 
 async function sendMessage() {
   const text = $("text").value.trim();
-  if ((!text && !state.pending.length) || state.sending || !state.selected) return;
+  const mind = state.selected;
+  if ((!text && !state.pending.length) || state.sending || !mind) return;
   state.sending = true;
   syncSend();
+  setHint("");
+  const sentPending = state.pending.slice();
   const fd = new FormData();
   fd.set("text", text);
-  for (const item of state.pending) fd.append("files", item.file, item.file.name);
+  for (const item of sentPending) fd.append("files", item.file, item.file.name);
   try {
-    const data = await api(`/api/minds/${encodeURIComponent(state.selected)}/messages`, {
+    const data = await api(`/api/minds/${encodeURIComponent(mind)}/messages`, {
       method: "POST",
       body: fd,
     });
-    $("text").value = "";
-    $("text").style.height = "auto";
-    clearPending();
-    if (data.message && !state.messages.some((msg) => msg.id === data.message.id)) {
+    const sentIds = new Set(sentPending.map((item) => item.id));
+    for (const item of state.pending) {
+      if (sentIds.has(item.id) && item.url) URL.revokeObjectURL(item.url);
+    }
+    state.pending = state.pending.filter((item) => !sentIds.has(item.id));
+    renderPending();
+    if ($("text").value.trim() === text) {
+      $("text").value = "";
+      $("text").style.height = "auto";
+    }
+    if (state.selected === mind && data.message && !state.messages.some((msg) => msg.id === data.message.id)) {
       state.messages.push(data.message);
-      state.stick = true;
-      state.threadSig = "";
+      state.pinned = true;
+      state.unseen = 0;
+      state.scrollMode = "bottom";
+      updateJump();
       renderThread();
     }
-    $("hint").textContent = "";
+    setHint("");
     refreshMinds().catch(() => {});
   } catch (err) {
-    $("hint").textContent = err.message;
+    setHint(err.message || "Could not send", true);
   } finally {
     state.sending = false;
     syncSend();
+    if (state.selected === mind) $("text").focus();
   }
 }
 
@@ -1097,7 +1550,9 @@ async function saveDefaults(extra) {
   if (brave) body.brave_api_key = brave;
   const data = await api("/api/settings", { method: "POST", body });
   state.settings = data.settings;
+  state.threadSig = "";
   updateChrome();
+  if (state.messages.length) renderThread();
   toast("Defaults saved");
   $("d-brave").value = "";
   $("d-brave").placeholder = state.settings.brave_api_key_set ? "Key saved — type to replace" : "optional";
@@ -1116,8 +1571,7 @@ async function saveMind(extra) {
   const data = await api(`/api/minds/${encodeURIComponent(m.username)}/config`, { method: "POST", body });
   replaceMind(data.mind);
   toast("Saved");
-  $("m-brave").value = "";
-  openDrawer("mind");
+  if (state.drawer === "mind") fillMindDrawer(data.mind);
 }
 
 function replaceMind(mind) {
@@ -1135,7 +1589,11 @@ async function toggleLoop(name, running) {
   replaceMind(data.mind);
 }
 
-$("new-mind").addEventListener("click", showCreate);
+$("new-mind").addEventListener("click", () => {
+  if ($("create-form").hidden) showCreate();
+  else hideCreate();
+});
+$("create-cancel").addEventListener("click", hideCreate);
 $("empty-create").addEventListener("click", showCreate);
 $("empty-settings").addEventListener("click", () => toggleDrawer("defaults"));
 $("open-defaults").addEventListener("click", () => toggleDrawer("defaults"));
@@ -1147,8 +1605,14 @@ $("back").addEventListener("click", () => {
   localStorage.removeItem("marmot.selected");
   state.listSig = "";
   state.messages = [];
+  state.domIds = null;
+  state.threadSig = "";
+  state.unseen = 0;
+  state.loadError = "";
+  updateJump();
   updateChrome();
   renderList();
+  $("search").focus();
 });
 
 $("list").addEventListener("click", (e) => {
@@ -1171,7 +1635,7 @@ $("create-form").addEventListener("submit", async (e) => {
       body: { username, start: $("create-start").checked },
     });
     $("create-name").value = "";
-    $("create-form").hidden = true;
+    hideCreate();
     if (data.warning) toast(data.warning);
     await refreshMinds();
     await selectMind(data.mind.username);
@@ -1200,7 +1664,7 @@ $("text").addEventListener("input", () => {
   syncSend();
 });
 $("text").addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey) {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
     e.preventDefault();
     sendMessage();
   }
@@ -1210,6 +1674,14 @@ $("text").addEventListener("paste", (e) => {
   if (!files.length) return;
   e.preventDefault();
   addFiles(files);
+  const pasted = e.clipboardData.getData("text/plain");
+  if (!pasted) return;
+  const ta = $("text");
+  const start = ta.selectionStart;
+  const end = ta.selectionEnd;
+  ta.value = ta.value.slice(0, start) + pasted + ta.value.slice(end);
+  ta.selectionStart = ta.selectionEnd = start + pasted.length;
+  ta.dispatchEvent(new Event("input"));
 });
 $("composer").addEventListener("submit", (e) => {
   e.preventDefault();
@@ -1217,20 +1689,52 @@ $("composer").addEventListener("submit", (e) => {
 });
 
 $("thread").addEventListener("click", async (e) => {
+  if (e.target.id === "retry-load") {
+    loadInitial().catch((err) => toast(err.message));
+    return;
+  }
   if (e.target.id !== "earlier" || !state.messages.length) return;
   const before = state.messages[0].id;
+  const name = state.selected;
   try {
-    const data = await api(`/api/minds/${encodeURIComponent(state.selected)}/messages?before=${before}&limit=40`);
+    const data = await api(`/api/minds/${encodeURIComponent(name)}/messages?before=${before}&limit=40`);
+    if (state.selected !== name) return;
     const seen = new Set(state.messages.map((msg) => msg.id));
     const older = (data.messages || []).filter((msg) => !seen.has(msg.id));
     state.messages = older.concat(state.messages);
     state.hasEarlier = Boolean(data.has_earlier);
-    state.threadSig = "";
-    state.stick = false;
+    state.pinned = false;
+    state.scrollMode = "anchor";
     renderThread();
   } catch (err) {
     toast(err.message);
   }
+});
+$("thread").addEventListener("scroll", () => {
+  if (ignoreScroll) return;
+  const atBottom = nearBottom($("thread"));
+  state.pinned = atBottom;
+  if (atBottom && state.unseen) {
+    state.unseen = 0;
+    updateJump();
+  }
+});
+$("thread").addEventListener("load", (e) => {
+  if (!e.target || e.target.tagName !== "IMG" || !state.pinned) return;
+  const el = $("thread");
+  ignoreScroll = true;
+  el.scrollTop = el.scrollHeight;
+  ignoreScroll = false;
+}, true);
+$("jump").addEventListener("click", () => {
+  state.pinned = true;
+  state.unseen = 0;
+  updateJump();
+  const el = $("thread");
+  ignoreScroll = true;
+  el.scrollTop = el.scrollHeight;
+  ignoreScroll = false;
+  $("text").focus();
 });
 
 $("head-start").addEventListener("click", async () => {
@@ -1264,6 +1768,10 @@ $("m-clear").addEventListener("click", async () => {
     state.hasEarlier = false;
     state.messageCount = 0;
     state.threadSig = "";
+    state.domIds = null;
+    state.pinned = true;
+    state.unseen = 0;
+    updateJump();
     renderThread();
     refreshMinds().catch(() => {});
   } catch (err) { toast(err.message); }
@@ -1283,7 +1791,43 @@ $("m-delete").addEventListener("click", async () => {
 });
 
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && state.drawer) closeDrawer();
+  if (e.key !== "Escape") return;
+  if (state.drawer) {
+    closeDrawer();
+    return;
+  }
+  if (!$("create-form").hidden) {
+    hideCreate();
+    $("new-mind").focus();
+    return;
+  }
+  if (document.activeElement === $("search") && $("search").value) {
+    $("search").value = "";
+    state.search = "";
+    state.listSig = "";
+    renderList();
+  }
+});
+$("drawer").addEventListener("keydown", (e) => {
+  if (e.key !== "Tab" || $("drawer").hidden) return;
+  const nodes = [...$("drawer").querySelectorAll("button, input, textarea, select, a")].filter((el) => {
+    return !el.disabled && el.offsetParent !== null;
+  });
+  if (!nodes.length) return;
+  const first = nodes[0];
+  const last = nodes[nodes.length - 1];
+  if (e.shiftKey && document.activeElement === first) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && document.activeElement === last) {
+    e.preventDefault();
+    first.focus();
+  }
+});
+document.addEventListener("mousedown", (e) => {
+  if (!state.drawer || $("drawer").contains(e.target)) return;
+  if (e.target.closest("#open-settings, #open-defaults, #me-name, #empty-settings")) return;
+  closeDrawer();
 });
 
 let dragDepth = 0;
@@ -1294,6 +1838,7 @@ window.addEventListener("dragenter", (e) => {
   if (!hasFiles(e)) return;
   e.preventDefault();
   dragDepth += 1;
+  $("drop").textContent = state.selected ? "Drop images or files" : "Open a mind first";
   document.body.classList.add("drag");
 });
 window.addEventListener("dragover", (e) => {
@@ -1320,8 +1865,9 @@ async function tick() {
   try {
     await refreshMinds();
     await pollMessages();
+    setOffline("");
   } catch (err) {
-    /* the next poll retries */
+    setOffline("Can’t reach Marmot. Retrying…");
   }
 }
 
