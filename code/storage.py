@@ -137,9 +137,10 @@ class MindStore:
             )
 
     def bump(self, key: str, n: int = 1) -> int:
-        cur = int(self.get_state(key) or 0) + int(n)
-        self.set_state(key, cur)
-        return cur
+        with self._lock:
+            cur = int(self.get_state(key) or 0) + int(n)
+            self.set_state(key, cur)
+            return cur
 
     def add_uptime(self, seconds: float) -> float:
         try:
@@ -148,10 +149,11 @@ class MindStore:
             extra = 0.0
         if extra < 0:
             extra = 0.0
-        total = float(self.get_state("uptime_seconds") or 0) + extra
-        total = round(total, 3)
-        self.set_state("uptime_seconds", total)
-        return total
+        with self._lock:
+            total = float(self.get_state("uptime_seconds") or 0) + extra
+            total = round(total, 3)
+            self.set_state("uptime_seconds", total)
+            return total
 
     # ----- observations -----
     def add_observation(self, note: str, max_keep: int = 50):
@@ -451,10 +453,42 @@ class MindStore:
             rows = list(reversed(rows))
             return self._hydrate(conn, rows)
 
+    def transcript_snapshot(self, last_seen: int, limit: int = 80) -> dict:
+        """Read initial transcript state from one consistent SQLite snapshot."""
+        limit = max(1, min(int(limit or 80), 200))
+        seen = int(last_seen or 0)
+        with self._connect() as conn:
+            latest = int(conn.execute("SELECT MAX(id) AS n FROM messages").fetchone()["n"] or 0)
+            oldest = int(conn.execute("SELECT MIN(id) AS n FROM messages").fetchone()["n"] or 0)
+            unseen_count = int(
+                conn.execute(
+                    "SELECT COUNT(*) AS n FROM messages WHERE id > ? AND author = 'human'",
+                    (seen,),
+                ).fetchone()["n"]
+            )
+            unseen_rows = conn.execute(
+                """
+                SELECT * FROM messages
+                WHERE id > ? AND author = 'human'
+                ORDER BY id DESC LIMIT ?
+                """,
+                (seen, limit),
+            ).fetchall()
+            recent_rows = conn.execute(
+                "SELECT * FROM messages ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+            return {
+                "latest_id": latest,
+                "oldest_id": oldest,
+                "unseen_count": unseen_count,
+                "unseen": self._hydrate(conn, list(reversed(unseen_rows))),
+                "recent": self._hydrate(conn, list(reversed(recent_rows))),
+            }
+
     def messages_before(self, before_id: int | None, limit: int = 40) -> list[dict]:
         limit = max(1, min(int(limit or 40), 200))
         with self._connect() as conn:
-            if before_id:
+            if before_id is not None:
                 rows = conn.execute(
                     "SELECT * FROM messages WHERE id < ? ORDER BY id DESC LIMIT ?",
                     (int(before_id), limit),

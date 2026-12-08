@@ -82,23 +82,44 @@ _TOOL_EXECUTORS: Dict[str, Callable] = {
 }
 
 
-def execute_tool(ctx: ToolContext, tool_call: dict) -> str:
-    fn = tool_call.get("function", {})
-    name = fn.get("name", "")
-    raw = fn.get("arguments", "{}")
+def parse_tool_args(raw) -> tuple[dict | None, str | None]:
+    """Parse tool_call.function.arguments into a dict, or return (None, error)."""
+    if raw is None:
+        return {}, None
     if isinstance(raw, dict):
-        args = raw
-    else:
-        try:
-            args = json.loads(raw or "{}")
-        except Exception:
-            args = {}
+        return raw, None
+    if not isinstance(raw, str):
+        return None, "arguments must be a JSON object"
+    if not raw.strip():
+        return {}, None
+    try:
+        args = json.loads(raw)
+    except Exception as e:
+        return None, f"invalid JSON arguments: {e}"
     if not isinstance(args, dict):
-        args = {}
+        return None, "arguments must be a JSON object"
+    return args, None
+
+
+def execute_tool(ctx: ToolContext, tool_call: dict) -> str:
+    if not isinstance(tool_call, dict):
+        return json.dumps({"status": "error", "message": "malformed tool call"})
+    fn = tool_call.get("function")
+    if not isinstance(fn, dict):
+        return json.dumps({"status": "error", "message": "malformed tool call"})
+    name = fn.get("name") or ""
+    if not isinstance(name, str) or not name:
+        return json.dumps({"status": "error", "message": "missing tool name"})
+    args, err = parse_tool_args(fn.get("arguments"))
+    if err is not None:
+        return json.dumps({"status": "error", "message": err})
     executor = _TOOL_EXECUTORS.get(name)
-    if executor:
+    if not executor:
+        return f"Error: unknown tool {name}"
+    try:
         return executor(ctx, args)
-    return f"Error: unknown tool {name}"
+    except Exception as e:
+        return json.dumps({"status": "error", "message": f"tool {name} failed: {e}"})
 
 
 def get_tools(web_search_enabled: bool = False) -> list:
