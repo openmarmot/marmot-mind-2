@@ -24,6 +24,7 @@ from personality import (
     remember_personality,
     wake_reason_is_reflection,
 )
+from sandbox import configured_sandbox, sandbox_enabled
 from tools import execute_tool, get_tools, parse_tool_args
 from tools.context import ToolContext
 from tools.mind_tools import resolve_next_wake
@@ -126,11 +127,19 @@ def build_notes(store, *, human_name: str) -> str:
         f"Your name: {username}",
         f"Human: {human_name}",
     ]
-    workspace = getattr(store, "tool_calls_dir", None)
+    workspace = getattr(store, "workspace_dir", None) or getattr(store, "tool_calls_dir", None)
     if workspace:
-        parts.append(
-            f"Private workspace (run_terminal starts here): {os.path.abspath(workspace)}"
-        )
+        if sandbox_enabled():
+            parts.append(
+                "Private workspace (run_terminal starts here): /workspace\n"
+                "That directory is the only host folder mounted into your Fedora container. "
+                "Install tools with dnf install -y or pip install. They persist in the container. "
+                "You cannot see the host filesystem, this chat's database, or other minds."
+            )
+        else:
+            parts.append(
+                f"Private workspace (run_terminal starts here): {os.path.abspath(workspace)}"
+            )
     personality = personality_prompt_block(store.get_state("personality"))
     if personality:
         parts.append(personality)
@@ -408,11 +417,13 @@ def _run_think_loop(store, system_prompt: str, *, human_name: str, session_secon
 
     brave_key = store.get_config("brave_api_key") or ""
     ctx = ToolContext(
-        tool_calls_dir=store.tool_calls_dir,
+        tool_calls_dir=getattr(store, "workspace_dir", None) or store.tool_calls_dir,
         brave_api_key=brave_key or None,
         store=store,
     )
     ctx.human_name = human_name
+    ctx.mind_name = store.username
+    ctx.sandbox = configured_sandbox()
     tools = get_tools(web_search_enabled=bool(brave_key))
     max_context = _configured_context(store)
 

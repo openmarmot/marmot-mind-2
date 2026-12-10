@@ -5,6 +5,7 @@ import signal
 import subprocess
 
 from clock import utcnow
+from sandbox import SandboxError
 
 _RUN_TERMINAL_TIMEOUT = 300
 _KILL_DRAIN_TIMEOUT = 5
@@ -27,8 +28,9 @@ _RUN_TERMINAL_TOOL = {
     "function": {
         "name": "run_terminal",
         "description": (
-            "Run a bash command in your private tool-calls workspace. "
-            "The notes include the workspace path. "
+            "Run a bash command in your private workspace. "
+            "By default that is /workspace inside a Fedora container; the notes name the directory. "
+            "Install packages with dnf install -y or pip install. They persist across commands. "
             "Returns the exit code, stdout, and stderr. "
             "Plain output over 32k characters is written to a file there, with a short preview. "
             "JSON over 8k characters is written to a file there and this reply is a digest of the whole document. "
@@ -322,10 +324,34 @@ def _present_stream(label: str, text: str, workdir: str) -> str:
     )
 
 
+def _finish(stdout, stderr, returncode, timed_out, workdir: str) -> str:
+    parts = []
+    if timed_out:
+        parts.append(f"Error: timed out after {_RUN_TERMINAL_TIMEOUT}s (process killed)")
+    parts.append(f"Exit code: {returncode}")
+    out = _present_stream("STDOUT", stdout or "", workdir)
+    if out:
+        parts.append(out)
+    err = _present_stream("STDERR", stderr or "", workdir)
+    if err:
+        parts.append(err)
+    return "\n".join(parts)
+
+
 def execute_run_terminal(ctx, command: str) -> str:
     if not isinstance(command, str) or not command.strip():
         return "Error: empty command"
     workdir = (ctx.tool_calls_dir if ctx else None) or "."
+    sandbox = getattr(ctx, "sandbox", None) if ctx else None
+    if sandbox is not None:
+        mind = getattr(ctx, "mind_name", "") or ""
+        if not mind:
+            return "Error: sandbox has no mind to run in"
+        try:
+            result = sandbox.run_shell(mind, workdir, command, _RUN_TERMINAL_TIMEOUT)
+        except SandboxError as exc:
+            return f"Error: {exc}"
+        return _finish(result.stdout, result.stderr, result.returncode, result.timed_out, workdir)
     try:
         proc = subprocess.Popen(
             command,
@@ -370,14 +396,4 @@ def execute_run_terminal(ctx, command: str) -> str:
                 pass
             stdout, stderr = "", ""
 
-    parts = []
-    if timed_out:
-        parts.append(f"Error: timed out after {_RUN_TERMINAL_TIMEOUT}s (process killed)")
-    parts.append(f"Exit code: {proc.returncode}")
-    out = _present_stream("STDOUT", stdout or "", workdir)
-    if out:
-        parts.append(out)
-    err = _present_stream("STDERR", stderr or "", workdir)
-    if err:
-        parts.append(err)
-    return "\n".join(parts)
+    return _finish(stdout, stderr, proc.returncode, timed_out, workdir)

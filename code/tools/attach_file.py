@@ -3,7 +3,7 @@
 import json
 
 from attachments import MAX_ATTACHMENTS, MAX_IMAGES, discard_uploads, store_upload
-from .look_at_image import _clean_source, _load_image
+from .look_at_image import _clean_source, _load_image, load_for_tool
 
 _ATTACH_FILE_TOOL = {
     "type": "function",
@@ -11,7 +11,7 @@ _ATTACH_FILE_TOOL = {
         "name": "attach_file",
         "description": (
             "Attach an image or other file to the reply you are about to send. "
-            "source is a workspace path, an absolute path, or an http(s) URL. "
+            "source is a workspace path, an upload path from the chat, or an http(s) URL. "
             "Up to 4 images and 8 attachments. The reply text is your final message; "
             "an attachment with no text still sends."
         ),
@@ -20,7 +20,7 @@ _ATTACH_FILE_TOOL = {
             "properties": {
                 "source": {
                     "type": "string",
-                    "description": "Workspace path, absolute path, or http(s) URL.",
+                    "description": "Workspace path, upload path from the chat, or http(s) URL.",
                 },
             },
             "required": ["source"],
@@ -43,7 +43,9 @@ def execute_attach_file(ctx, source: str) -> str:
         })
     workspace = ctx.tool_calls_dir
     try:
-        if _might_be_image(src):
+        if getattr(ctx, "sandbox", None) is not None:
+            data, _mime, label = load_for_tool(ctx, src, image=_might_be_image(src))
+        elif _might_be_image(src):
             data, _mime, label = _load_image(src, workspace)
         else:
             data, _mime, label = _load_any(src, workspace)
@@ -62,13 +64,16 @@ def execute_attach_file(ctx, source: str) -> str:
                 "message": f"at most {MAX_IMAGES} images on a reply",
             })
     outgoing.append(rec)
-    return json.dumps({
+    payload = {
         "status": "attached",
         "name": rec["name"],
         "kind": rec["kind"],
-        "path": rec["path"],
         "message": "It will go out with your final reply.",
-    }, ensure_ascii=False)
+    }
+    # The stored upload is a host path. Inside the container it is not mounted.
+    if getattr(ctx, "sandbox", None) is None:
+        payload["path"] = rec["path"]
+    return json.dumps(payload, ensure_ascii=False)
 
 
 def _might_be_image(source: str) -> bool:

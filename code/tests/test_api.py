@@ -54,6 +54,13 @@ class StoreTests(unittest.TestCase):
         self.store.add_uptime(1)
         self.assertEqual(self.store.get_state("uptime_seconds"), 13.5)
 
+    def test_workspace_is_separate_from_the_database(self):
+        self.assertEqual(self.store.tool_calls_dir, self.store.workspace_dir)
+        self.assertTrue(self.store.workspace_dir.endswith(os.path.join("ada", "workspace")))
+        self.assertTrue(os.path.isdir(self.store.workspace_dir))
+        self.assertFalse(self.store.db_path.startswith(self.store.workspace_dir + os.sep))
+        self.assertNotEqual(os.path.dirname(self.store.db_path), self.store.workspace_dir)
+
     def test_search_and_memory(self):
         self.store.add_message("human", "the gate code is 4412")
         self.store.add_message("mind", "got it")
@@ -69,11 +76,17 @@ class StoreTests(unittest.TestCase):
 class ApiTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
+        self._sandbox = os.environ.get("MARMOT_SANDBOX")
+        os.environ["MARMOT_SANDBOX"] = "off"
         self.flask = create_app(self.tmp.name)
         self.flask.config["TESTING"] = True
         self.client = self.flask.test_client()
 
     def tearDown(self):
+        if self._sandbox is None:
+            os.environ.pop("MARMOT_SANDBOX", None)
+        else:
+            os.environ["MARMOT_SANDBOX"] = self._sandbox
         self.tmp.cleanup()
 
     def test_health_and_page(self):

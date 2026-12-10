@@ -5,6 +5,8 @@ import re
 
 import requests
 
+from sandbox import to_container_path
+
 _FETCH_TIMEOUT = 20
 # Stop a runaway download. The picture is scaled down after this, so the
 # model never sees the original bytes.
@@ -24,8 +26,9 @@ _LOOK_AT_IMAGE_TOOL = {
     "function": {
         "name": "look_at_image",
         "description": (
-            "Load an image from an http(s) URL or a local file so you can see it. "
-            "Pixels are attached on the next turn. Relative paths are in your tool-calls workspace."
+            "Load an image from an http(s) URL, a workspace path, or an upload path from the chat "
+            "so you can see it. Relative paths are in your workspace (/workspace on Fedora). "
+            "Pixels are attached on the next turn."
         ),
         "parameters": {
             "type": "object",
@@ -45,13 +48,115 @@ _LOOK_AT_IMAGE_TOOL = {
 }
 
 
+def host_upload_path(ctx, source: str) -> str | None:
+    """A file under this mind's uploads directory, or None.
+
+    The chat names those host paths. They are not mounted into the container.
+    The harness may read them after realpath stays inside the uploads directory.
+    Anything else, including mind.db, is not opened on the host.
+    """
+    store = getattr(ctx, "store", None) if ctx else None
+    if store is None:
+        return None
+    path = source[7:] if isinstance(source, str) and source.startswith("file://") else source
+    if not isinstance(path, str) or not path.startswith("/"):
+        return None
+    real = os.path.realpath(os.path.expanduser(path))
+    root = os.path.realpath(store.uploads_dir)
+    if real != root and not real.startswith(root + os.sep):
+        return None
+    if not os.path.isfile(real):
+        return None
+    return real
+
+
+def _content_type_mime(ctype: str) -> str | None:
+    mime = (ctype or "").split(";")[0].strip().lower()
+    if mime == "image/jpg":
+        mime = "image/jpeg"
+    if mime in ("image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp"):
+        return mime
+    return None
+
+
+def _read_host_file(path: str, limit: int, too_big: str) -> bytes:
+    size = os.path.getsize(path)
+    if size == 0:
+        raise ValueError("empty file")
+    if size > limit:
+        raise ValueError(too_big)
+    with open(path, "rb") as handle:
+        return handle.read()
+
+
+def load_for_tool(ctx, source: str, *, image: bool) -> tuple[bytes, str, str]:
+    """Load bytes for look_at_image or attach_file.
+
+    With a sandbox, workspace paths and URLs are read inside the container.
+    This mind's own uploads are read on the host. Without a sandbox, the
+    historical host read is used.
+    """
+    sandbox = getattr(ctx, "sandbox", None) if ctx else None
+    workspace = getattr(ctx, "tool_calls_dir", None) if ctx else None
+    if sandbox is None:
+        if image or source.startswith(("http://", "https://", "data:")):
+            return _load_image(source, workspace)
+        from .attach_file import _load_any
+        return _load_any(source, workspace)
+
+    if source.startswith("data:"):
+        return _load_image(source, None)
+
+    upload = host_upload_path(ctx, source)
+    if upload is not None:
+        if image:
+            return _load_path(upload, None)
+        data = _read_host_file(upload, 32 * 1024 * 1024, "file is larger than 32MB")
+        return data, "application/octet-stream", upload
+
+    mind = getattr(ctx, "mind_name", "") or ""
+    if not mind:
+        raise ValueError("sandbox has no mind to read files in")
+    limit = _FETCH_MAX_BYTES if image else 32 * 1024 * 1024
+    if source.startswith(("http://", "https://")):
+        status, ctype, data = sandbox.http_get(
+            mind,
+            workspace or ".",
+            source,
+            headers={"User-Agent": "marmot-mind-2/look_at_image"},
+            limit=limit,
+            timeout=_FETCH_TIMEOUT,
+        )
+        if status != 200:
+            raise ValueError(f"HTTP {status} fetching image" if image else f"HTTP {status}")
+        if not data:
+            raise ValueError("empty file")
+        if image:
+            mime = _mime_from_bytes(data) or _content_type_mime(ctype)
+            if not mime:
+                raise ValueError("URL did not return a recognized image (png/jpeg/gif/webp/bmp)")
+            return data, mime, source
+        return data, "application/octet-stream", source
+
+    path = to_container_path(source)
+    data = sandbox.read_file(mind, workspace or ".", path, limit)
+    if image:
+        mime = _mime_from_bytes(data)
+        if not mime:
+            raise ValueError("file is not a recognized image (png/jpeg/gif/webp/bmp)")
+        return data, mime, source
+    return data, "application/octet-stream", source
+
+
 def execute_look_at_image(ctx, source: str, focus: str = "") -> str:
     src = _clean_source(source)
     if not src:
         return json.dumps({"status": "error", "message": "empty source"})
-    workspace = ctx.tool_calls_dir if ctx else None
     try:
-        data, mime, label = _load_image(src, workspace)
+        if getattr(ctx, "sandbox", None) is not None:
+            data, mime, label = load_for_tool(ctx, src, image=True)
+        else:
+            data, mime, label = _load_image(src, ctx.tool_calls_dir if ctx else None)
         from images import prepare_for_model
         data, mime = prepare_for_model(data)
     except Exception as e:

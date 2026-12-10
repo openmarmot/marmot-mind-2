@@ -2,7 +2,8 @@
 """Per-mind SQLite storage.
 
 Everything for one mind lives under data/minds/{username}/:
-mind.db (config, notes, this chat), memory/topics/, tool-calls/, uploads/.
+mind.db (config, notes, this chat), memory/topics/, workspace/, uploads/.
+workspace/ is the only directory mounted into that mind's container.
 Each store has its own lock so minds do not block each other.
 """
 
@@ -29,8 +30,15 @@ class MindStore:
         self.dir = os.path.join(data_root, username)
         os.makedirs(self.dir, exist_ok=True)
         self.db_path = os.path.join(self.dir, "mind.db")
-        self.tool_calls_dir = os.path.join(self.dir, "tool-calls")
-        os.makedirs(self.tool_calls_dir, exist_ok=True)
+        # The container bind-mounts only this directory. mind.db stays beside it,
+        # on the host, and is not visible inside the container.
+        self.workspace_dir = os.path.join(self.dir, "workspace")
+        os.makedirs(self.workspace_dir, exist_ok=True)
+        try:
+            os.chmod(self.workspace_dir, 0o777)
+        except OSError:
+            pass
+        self.tool_calls_dir = self.workspace_dir
         self.uploads_dir = os.path.join(self.dir, "uploads")
         os.makedirs(self.uploads_dir, exist_ok=True)
         self.memory_dir = os.path.join(self.dir, "memory")

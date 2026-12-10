@@ -16,6 +16,7 @@ from werkzeug.serving import WSGIRequestHandler
 from attachments import MAX_IMAGE_BYTES, discard_uploads, store_uploads
 from clock import zone_label, zone_name
 from minds import MindManager, valid_username
+from sandbox import describe_sandbox, mind_container_status
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(BASE_DIR)
@@ -253,6 +254,13 @@ def create_app(data_dir: str | None = None) -> Flask:
             "warning": warning,
             "mind": rt.snapshot(),
         }), 201
+
+    @app.get("/api/minds/<username>/container")
+    def api_mind_container(username):
+        rt, err = _mind_or_404(username)
+        if err:
+            return err
+        return jsonify(mind_container_status(rt.username))
 
     @app.get("/api/minds/<username>")
     def api_mind_get(username):
@@ -493,6 +501,7 @@ def main():
     print("🐹 Marmot Mind")
     print(f"   Web UI : http://127.0.0.1:{args.port}/")
     print(f"   Data   : {args.data_dir}")
+    print(f"   Sandbox: {describe_sandbox()}")
     print(f"   Minds  : {', '.join(_minds.usernames()) or '(none yet)'}")
     print()
     app.run(

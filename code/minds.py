@@ -13,6 +13,7 @@ import time
 from agent import log, reset_log_name, run_think_loop, set_log_name
 from clock import seconds_until, utcnow_iso
 from personality import next_reflection_at
+from sandbox import SandboxError, configured_sandbox
 from storage import MindStore, list_usernames
 
 _MAX_SLEEP_SECONDS = 24 * 3600
@@ -41,6 +42,27 @@ def _seconds_until_wake(store: MindStore) -> float:
     if delta <= 0:
         return 0.0
     return min(float(_MAX_SLEEP_SECONDS), delta)
+
+
+def _provision_container(store: MindStore) -> None:
+    """Create the mind's container if it is missing. A failure does not block the chat."""
+    sb = configured_sandbox()
+    if sb is None:
+        return
+    try:
+        sb.ensure_created(store.username, store.workspace_dir)
+    except SandboxError as exc:
+        log(f"Could not create container for {store.username}: {exc}")
+
+
+def _remove_container(username: str) -> None:
+    sb = configured_sandbox()
+    if sb is None:
+        return
+    try:
+        sb.remove(username)
+    except SandboxError as exc:
+        log(f"Could not remove container for {username}: {exc}")
 
 
 def valid_username(username: str) -> str | None:
@@ -439,7 +461,8 @@ class MindManager:
             rt = MindRuntime(store, self.system_prompt, self.settings_getter)
             self._minds[store.username] = rt
             log(f"✨ Created mind {username}")
-            return rt
+        _provision_container(store)
+        return rt
 
     def delete(self, username: str) -> str:
         """Stop the mind and remove its files, including its chat.
@@ -452,6 +475,7 @@ class MindManager:
             raise FileNotFoundError(username)
         name = rt.username
         rt.stop()
+        _remove_container(name)
         with self._lock:
             self._minds.pop(name, None)
         src = rt.store.dir

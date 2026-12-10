@@ -38,11 +38,47 @@ One loop per mind:
 3. `attach_file` adds an image or file to that final reply. `look_at_image` shows the mind a picture. `read_chat` and `search_chat` prefix each message with `#<id>` so the mind can page earlier messages with `before_id`.
 4. `plan_next_wake` sets the next think (`delay_seconds`, or `at` in local time, from about 20 seconds up to a day). If it does not call that, the loop waits 5 minutes. A new message from you wakes it sooner.
 5. On a scheduled wake with nothing new from you, the runtime adds one `[runtime]` line. That line is the clock, not a person. The mind can use tools and stay quiet.
-6. Private notes (focus, goals, next steps, observations, memory pages) come back on the next loop. `run_terminal` is bash in that mind’s own `tool-calls/` directory. It is not sandboxed.
+6. Private notes (focus, goals, next steps, observations, memory pages) come back on the next loop. `run_terminal` is bash in that mind’s container, working directory `/workspace`.
 
 State for each mind lives in `data/minds/{name}/` (the chat is in that mind’s `mind.db`). Defaults live in `data/settings.json`. Both are created on first run. Nothing is imported from marmot-mind.
 
 Uptime is the time the loop has actually been running, including the wait between wakes. Settings shows this run and the total across starts.
+
+## Sandbox
+
+Host-touching tools (`run_terminal`, and the file and URL reads inside `look_at_image`, `attach_file`, and `web_search`) run in a container, one per mind. The think loop, the LLM calls, Flask, and each mind’s `mind.db` stay on the host.
+
+The image is `marmot-mind:sandbox`, built from `fedora:latest`. The container runs as root so a mind can `dnf install -y` and `pip install` (PEP 668 is turned off). Packages land in the container’s writable layer and survive later tool calls and app restarts. An existing container is never recreated, so a rebuilt image does not replace it.
+
+```bash
+docker build --pull -t marmot-mind:sandbox -f sandbox/Dockerfile sandbox
+```
+
+`--pull` refreshes `fedora:latest` before the build. Containers that already exist keep the base they were created with until that mind is deleted (which removes the container) and created again. The app does not recreate them for you.
+
+Only `data/minds/<name>/workspace` is mounted, at `/workspace`. `mind.db`, memory pages, uploads, and other minds are not visible inside. The container is created when the mind is created, started on the first tool that needs it if it is stopped, and left running between wakes. Deleting the mind runs `rm -f` on its container. If the container was removed outside the app, the next tool creates it again.
+
+Docker is the default runtime. Podman works if it accepts the same commands: `MARMOT_SANDBOX_RUNTIME=podman`.
+
+If the runtime is missing or the daemon is down, those tools fail with an error and do not run on the host. For local development without a container:
+
+```bash
+MARMOT_SANDBOX=off ./start.sh
+```
+
+| Variable | Default | Effect |
+|---|---|---|
+| `MARMOT_SANDBOX` | `on` | `off` runs tools on the host |
+| `MARMOT_SANDBOX_RUNTIME` | `docker` | runtime binary (`podman` is the same commands) |
+| `MARMOT_SANDBOX_IMAGE` | `marmot-mind:sandbox` | image tag |
+| `MARMOT_SANDBOX_CPUS` | `1` | `--cpus` |
+| `MARMOT_SANDBOX_MEMORY` | `1g` | `--memory` |
+| `MARMOT_SANDBOX_PIDS` | `512` | `--pids-limit` |
+| `MARMOT_SANDBOX_NETWORK` | empty | passed as `--network` when set; empty keeps the runtime’s default bridge |
+
+`MARMOT_SANDBOX_NETWORK` is the hook for a network limit. Nothing sets it unless you do. Limits apply when the container is created. Remove the container (delete the mind) to pick up a new limit or a new image; a container that already exists is left as it is.
+
+Chat tools that only touch this mind’s database and notes (`read_chat`, `search_chat`, `plan_next_wake`, focus, goals, memory pages, and the rest of that family) stay in the harness. They do not enter the container.
 
 ## Tests
 
