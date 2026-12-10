@@ -146,6 +146,7 @@
   .row.selected .dot { border-color: var(--selected); }
   .bar .dot { border-color: var(--bg); }
   .dot.thinking { animation: pulse 1.1s ease-in-out infinite; }
+  .dot.sleeping { background: #6eb3ff; }
   @keyframes pulse { 50% { opacity: .35; } }
   .meta { min-width: 0; flex: 1; }
   .topline { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
@@ -705,8 +706,22 @@ function initial(name) {
   return (ch || "?").toUpperCase();
 }
 
-function avatarHtml(name, size, running, thinking) {
-  const dot = running ? `<i class="dot${thinking ? " thinking" : ""}"></i>` : "";
+function wakeIsAhead(iso) {
+  if (!iso) return false;
+  const t = new Date(iso).getTime();
+  return !Number.isNaN(t) && t > Date.now();
+}
+
+function mindDotClass(m) {
+  if (!m || !m.loop_running) return "";
+  if (m.thinking) return "dot thinking";
+  if (wakeIsAhead(m.next_wake_after)) return "dot sleeping";
+  return "dot";
+}
+
+function avatarHtml(name, size, mind) {
+  const cls = mindDotClass(mind);
+  const dot = cls ? `<i class="${cls}"></i>` : "";
   return `<span class="avatar ${size || ""}" style="background:${colorFor(name)}" aria-hidden="true">${escapeHtml(initial(name))}${dot}</span>`;
 }
 
@@ -874,7 +889,8 @@ function renderList() {
     return m.username.toLowerCase().includes(q) || preview.toLowerCase().includes(q);
   });
   const sig = JSON.stringify(rows.map((m) => [
-    m.username, m.preview, m.loop_running, m.thinking, m.latest_message_id, m.username === state.selected,
+    m.username, m.preview, m.loop_running, m.thinking, wakeIsAhead(m.next_wake_after),
+    m.latest_message_id, m.username === state.selected,
   ]));
   if (sig === state.listSig) return;
   state.listSig = sig;
@@ -894,7 +910,7 @@ function renderList() {
     const sel = m.username === state.selected;
     const full = m.preview ? fullStamp(m.preview.at) : "";
     return `<button class="row${sel ? " selected" : ""}" type="button" data-name="${escapeHtml(m.username)}" aria-current="${sel ? "true" : "false"}">
-      ${avatarHtml(m.username, "", m.loop_running, m.thinking)}
+      ${avatarHtml(m.username, "", m)}
       <span class="meta">
         <span class="topline"><span class="name">${escapeHtml(m.username)}</span><time${full ? ` datetime="${escapeHtml(m.preview.at)}" title="${escapeHtml(full)}"` : ""}>${escapeHtml(stamp)}</time></span>
         <span class="preview">${escapeHtml(preview)}</span>
@@ -938,9 +954,10 @@ function updateChrome() {
   const avatar = $("head-avatar");
   avatar.style.background = colorFor(m.username);
   avatar.textContent = initial(m.username);
-  if (m.loop_running) {
+  const dotClass = mindDotClass(m);
+  if (dotClass) {
     const dot = document.createElement("i");
-    dot.className = "dot" + (m.thinking ? " thinking" : "");
+    dot.className = dotClass;
     avatar.appendChild(dot);
   }
   $("head-name").textContent = m.username;
