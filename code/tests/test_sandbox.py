@@ -26,7 +26,8 @@ from sandbox import (
 from storage import MindStore
 from tools.attach_file import execute_attach_file
 from tools.context import ToolContext
-from tools.look_at_image import execute_look_at_image, host_upload_path
+from tools.chat_history import execute_read_chat
+from tools.look_at_image import execute_look_at_image
 from tools.run_terminal import execute_run_terminal
 from tools.web_search import execute_web_search
 
@@ -290,12 +291,46 @@ class ToolRoutingTests(unittest.TestCase):
         self.ctx.sandbox = self.sb
         self.ctx.mind_name = "ada"
 
-    def test_upload_paths_stay_on_the_host_and_the_database_does_not(self):
+    def test_upload_is_read_in_the_container(self):
+        rec = store_upload(self.store, _png_bytes(), "shot.png")
+        self.assertTrue(rec["path"].startswith(os.path.abspath(self.store.uploads_dir) + os.sep))
+        container = "/workspace/uploads/" + os.path.basename(rec["path"])
+        with open(rec["path"], "rb") as handle:
+            self.fake.exec_bytes_out = handle.read()
+        with mock.patch("tools.look_at_image._load_path", side_effect=AssertionError("host open")):
+            out = execute_look_at_image(self.ctx, container)
+        self.assertNotIn("host open", out)
+        self.assertIn('"status": "ok"', out)
+        execs = [c for c in self.fake.calls if len(c) > 1 and c[1] == "exec"]
+        self.assertTrue(any(container in c for c in execs))
+
+    def test_a_host_upload_path_is_not_opened_on_the_host(self):
         rec = store_upload(self.store, b"hello file", "notes.txt")
-        self.assertEqual(host_upload_path(self.ctx, rec["path"]), os.path.realpath(rec["path"]))
-        self.assertIsNone(host_upload_path(self.ctx, self.store.db_path))
+        self.fake.exec_bytes_out = b"not-an-image"
+        with mock.patch("tools.look_at_image._load_path", side_effect=AssertionError("host open")):
+            out = execute_look_at_image(self.ctx, rec["path"])
+        self.assertNotIn("host open", out)
+        self.assertIn("error", out)
+        execs = [c for c in self.fake.calls if len(c) > 1 and c[1] == "exec"]
+        self.assertTrue(any(rec["path"] in c for c in execs))
+        # A path that climbs out of uploads is just another container path.
+        # It is not opened on the host.
         escaped = os.path.join(self.store.uploads_dir, "..", "mind.db")
-        self.assertIsNone(host_upload_path(self.ctx, escaped))
+        self.fake.calls.clear()
+        with mock.patch("tools.look_at_image._load_path", side_effect=AssertionError("host open")):
+            out = execute_look_at_image(self.ctx, escaped)
+        self.assertNotIn("host open", out)
+        execs = [c for c in self.fake.calls if len(c) > 1 and c[1] == "exec"]
+        self.assertTrue(any(os.path.normpath(escaped) in c for c in execs))
+
+    def test_chat_names_the_container_upload_path(self):
+        rec = store_upload(self.store, b"hello file", "notes.txt")
+        self.store.add_message("human", "see this", [rec])
+        with mock.patch.dict(os.environ, {"MARMOT_SANDBOX": "on"}):
+            text = execute_read_chat(self.ctx, None, 10)
+        container = "/workspace/uploads/" + os.path.basename(rec["path"])
+        self.assertIn(container, text)
+        self.assertNotIn(rec["path"], text)
 
     def test_workspace_image_is_read_in_the_container(self):
         self.fake.exec_bytes_out = _png_bytes()
@@ -315,16 +350,20 @@ class ToolRoutingTests(unittest.TestCase):
         execs = [c for c in self.fake.calls if len(c) > 1 and c[1] == "exec"]
         self.assertTrue(any(self.store.db_path in c for c in execs))
 
-    def test_attach_file_stores_container_bytes_without_a_host_path(self):
+    def test_attach_file_stores_the_upload_and_names_the_container_path(self):
         self.fake.exec_bytes_out = b"notes from the container"
         out = execute_attach_file(self.ctx, "notes.txt")
         body = json.loads(out)
         self.assertEqual(body["status"], "attached")
-        self.assertNotIn("path", body)
         saved = os.listdir(self.store.uploads_dir)
         self.assertEqual(len(saved), 1)
+        self.assertEqual(body["path"], "/workspace/uploads/" + saved[0])
+        self.assertNotIn(self.tmp.name, body["path"])
         with open(os.path.join(self.store.uploads_dir, saved[0]), "rb") as handle:
             self.assertEqual(handle.read(), b"notes from the container")
+        self.assertTrue(os.path.dirname(os.path.join(self.store.uploads_dir, saved[0])).startswith(
+            os.path.abspath(self.store.workspace_dir)
+        ))
 
     def test_web_search_runs_in_the_container_and_keeps_the_key_off_the_argv(self):
         self.fake.exec_bytes_out = (

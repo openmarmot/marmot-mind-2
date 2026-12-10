@@ -30,6 +30,7 @@ _RUN_TERMINAL_TOOL = {
         "description": (
             "Run a bash command in your private workspace. "
             "By default that is /workspace inside a Fedora container; the notes name the directory. "
+            "Chat uploads are files in /workspace/uploads. "
             "Install packages with dnf install -y or pip install. They persist across commands. "
             "Returns the exit code, stdout, and stderr. "
             "Plain output over 32k characters is written to a file there, with a short preview. "

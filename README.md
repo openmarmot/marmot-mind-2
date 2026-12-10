@@ -56,7 +56,9 @@ docker build --pull -t marmot-mind:sandbox -f sandbox/Dockerfile sandbox
 
 `--pull` refreshes `fedora:latest` before the build. Containers that already exist keep the base they were created with until that mind is deleted (which removes the container) and created again. The app does not recreate them for you.
 
-Only `data/minds/<name>/workspace` is mounted, at `/workspace`. `mind.db`, memory pages, uploads, and other minds are not visible inside. The container is created when the mind is created, started on the first tool that needs it if it is stopped, and left running between wakes. Deleting the mind runs `rm -f` on its container. If the container was removed outside the app, the next tool creates it again.
+Only `data/minds/<name>/workspace` is mounted, at `/workspace`. Chat uploads are stored in that folder at `workspace/uploads/` (`/workspace/uploads` in the container). The mind can read and change them with `run_terminal`, and the chat page reads the same files. `mind.db`, memory pages, and other minds are not visible inside. The container is created when the mind is created, started on the first tool that needs it if it is stopped, and left running between wakes. Deleting the mind runs `rm -f` on its container. If the container was removed outside the app, the next tool creates it again.
+
+An existing mind that still has `data/minds/<name>/uploads/` is moved into `workspace/uploads/` the next time that mind is opened. Attachment rows in `mind.db` are updated to the new host path. Other text in that database that named the old directory is updated to `/workspace/uploads/<file>`. Doing this again changes nothing.
 
 Docker is the default runtime. Podman works if it accepts the same commands: `MARMOT_SANDBOX_RUNTIME=podman`.
 

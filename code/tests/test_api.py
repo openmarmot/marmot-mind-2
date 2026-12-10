@@ -61,6 +61,119 @@ class StoreTests(unittest.TestCase):
         self.assertFalse(self.store.db_path.startswith(self.store.workspace_dir + os.sep))
         self.assertNotEqual(os.path.dirname(self.store.db_path), self.store.workspace_dir)
 
+    def test_uploads_live_in_the_workspace(self):
+        self.assertEqual(self.store.uploads_dir, os.path.join(self.store.workspace_dir, "uploads"))
+        self.assertTrue(os.path.isdir(self.store.uploads_dir))
+        self.assertFalse(os.path.isdir(os.path.join(self.store.dir, "uploads")))
+        rec = store_upload(self.store, b"hello file", "notes.txt")
+        self.assertTrue(rec["path"].startswith(os.path.abspath(self.store.uploads_dir) + os.sep))
+        self.assertTrue(os.access(self.store.uploads_dir, os.W_OK))
+
+    def test_legacy_uploads_move_and_references_are_rewritten(self):
+        old = os.path.join(self.store.dir, "uploads")
+        os.makedirs(old)
+        name = "abcdabcdabcdabcd_notes.txt"
+        spaced = "abcdabcdabcdabcd_my notes.txt"
+        with open(os.path.join(old, name), "wb") as handle:
+            handle.write(b"hello file")
+        with open(os.path.join(old, spaced), "wb") as handle:
+            handle.write(b"spaced")
+        # A symlink is not followed into the workspace.
+        os.symlink(self.store.db_path, os.path.join(old, "linked"))
+        old_path = os.path.abspath(os.path.join(old, name))
+        spaced_path = os.path.abspath(os.path.join(old, spaced))
+        relocated = f"/elsewhere/minds/{self.store.username}/uploads/{name}"
+        self.store.add_message("human", f"see {old_path}", [{
+            "id": "abcdabcdabcdabcd",
+            "name": "notes.txt",
+            "mime": "text/plain",
+            "kind": "file",
+            "path": relocated,
+            "bytes": 10,
+        }])
+        self.store.add_message("human", "other", [{
+            "id": "bbbbbbbbbbbbbbbb",
+            "name": "my notes.txt",
+            "mime": "text/plain",
+            "kind": "file",
+            "path": spaced_path,
+            "bytes": 6,
+        }])
+        self.store.add_observation(f"file was {old_path}")
+        self.store.set_state("goals", f"read {spaced_path}")
+        self.store.set_state("next_steps", f"leave {self.store.db_path} alone")
+        self.store.add_activity("note", f"copied {relocated}")
+        self.store.write_topic("Notes", f"The upload is {old_path}.")
+        # Different bytes at the destination: that one name stays put.
+        clash = "cccccccccccccccc_clash.txt"
+        os.makedirs(self.store.uploads_dir, exist_ok=True)
+        with open(os.path.join(old, clash), "wb") as handle:
+            handle.write(b"old")
+        with open(os.path.join(self.store.uploads_dir, clash), "wb") as handle:
+            handle.write(b"new")
+        clash_path = os.path.abspath(os.path.join(old, clash))
+        self.store.add_message("mind", f"clash {clash_path}", [{
+            "id": "cccccccccccccccc",
+            "name": "clash.txt",
+            "mime": "text/plain",
+            "kind": "file",
+            "path": clash_path,
+            "bytes": 3,
+        }])
+
+        self.store._migrate_legacy_uploads()
+
+        self.assertFalse(os.path.exists(os.path.join(old, name)))
+        self.assertFalse(os.path.exists(os.path.join(old, spaced)))
+        with open(os.path.join(self.store.uploads_dir, name), "rb") as handle:
+            self.assertEqual(handle.read(), b"hello file")
+        with open(os.path.join(self.store.uploads_dir, spaced), "rb") as handle:
+            self.assertEqual(handle.read(), b"spaced")
+        self.assertTrue(os.path.islink(os.path.join(old, "linked")))
+        with open(os.path.join(old, clash), "rb") as handle:
+            self.assertEqual(handle.read(), b"old")
+        with open(os.path.join(self.store.uploads_dir, clash), "rb") as handle:
+            self.assertEqual(handle.read(), b"new")
+
+        by_id = {}
+        for msg in self.store.recent_messages(10):
+            for att in msg["attachments"]:
+                by_id[att["id"]] = att
+        self.assertEqual(
+            by_id["abcdabcdabcdabcd"]["path"],
+            os.path.abspath(os.path.join(self.store.uploads_dir, name)),
+        )
+        self.assertEqual(
+            by_id["bbbbbbbbbbbbbbbb"]["path"],
+            os.path.abspath(os.path.join(self.store.uploads_dir, spaced)),
+        )
+        self.assertEqual(by_id["cccccccccccccccc"]["path"], clash_path)
+        texts = [m["text"] for m in self.store.recent_messages(10)]
+        joined = "\n".join(texts)
+        self.assertIn(f"/workspace/uploads/{name}", joined)
+        self.assertIn(f"/workspace/uploads/{spaced}", self.store.get_state("goals"))
+        self.assertIn(f"/workspace/uploads/{name}", self.store.recent_observations(5)[0]["note"])
+        self.assertIn(f"/workspace/uploads/{name}", self.store.recent_activity(5)[0]["detail"])
+        self.assertNotIn(old_path, joined)
+        self.assertNotIn(relocated, self.store.recent_activity(5)[0]["detail"])
+        self.assertIn(clash_path, joined)
+        self.assertIn(self.store.db_path, self.store.get_state("next_steps"))
+        topic = self.store.read_topic("Notes")["body"]
+        self.assertIn(f"/workspace/uploads/{name}", topic)
+        self.assertNotIn(old_path, topic)
+
+        # Running it again does not move the files or rewrite the container path twice.
+        self.store._migrate_legacy_uploads()
+        again = MindStore(self.tmp.name, "ada")
+        with open(os.path.join(again.uploads_dir, name), "rb") as handle:
+            self.assertEqual(handle.read(), b"hello file")
+        self.assertEqual(
+            again.get_attachment("abcdabcdabcdabcd")["path"],
+            os.path.abspath(os.path.join(again.uploads_dir, name)),
+        )
+        self.assertEqual(again.recent_observations(5)[0]["note"].count("/workspace/uploads/"), 1)
+        self.assertTrue(os.path.isdir(old))
+
     def test_search_and_memory(self):
         self.store.add_message("human", "the gate code is 4412")
         self.store.add_message("mind", "got it")
@@ -167,6 +280,7 @@ class ApiTests(unittest.TestCase):
         listed = self.client.get("/api/minds/Bea/messages")
         self.assertEqual(listed.get_json()["count"], 1)
         image = next(att for att in msg["attachments"] if att["kind"] == "image")
+        self.assertIn(f"{os.sep}workspace{os.sep}uploads{os.sep}", image["path"])
         fetched = self.client.get(image["url"])
         self.assertEqual(fetched.status_code, 200)
         self.assertEqual(fetched.mimetype, "image/jpeg")

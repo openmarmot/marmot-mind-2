@@ -3,7 +3,8 @@
 The harness (the think loop, LLM calls, Flask, and each mind's mind.db) stays
 on the host. A mind's shell, file, and network tool calls run in one container
 named marmot-mind-<name>. Only data/minds/<name>/workspace is mounted, at
-/workspace. The container is created when the mind is created and removed when
+/workspace. Chat uploads are files in that directory, at /workspace/uploads.
+The container is created when the mind is created and removed when
 the mind is deleted. If it is missing later, the next tool that needs it
 creates it again. An existing container is never recreated, so packages
 installed with dnf or pip stay in its writable layer.
@@ -113,6 +114,39 @@ def describe_sandbox() -> str:
         f"{cfg.runtime}, image {cfg.image} (base {IMAGE_BASE}), "
         f"cpus={cfg.cpus}, memory={cfg.memory}, pids={cfg.pids}, network={net}"
     )
+
+
+def container_upload_path(path: str) -> str:
+    """`/workspace/uploads/<file>` when `path` is a file in workspace/uploads.
+
+    Other paths are returned unchanged. This does not look at MARMOT_SANDBOX.
+    """
+    if not path:
+        return ""
+    norm = os.path.normpath(path)
+    if norm == "/workspace/uploads" or norm.startswith("/workspace/uploads/"):
+        return norm
+    marker = f"{os.sep}workspace{os.sep}uploads{os.sep}"
+    idx = norm.rfind(marker)
+    if idx < 0:
+        return path
+    name = norm[idx + len(marker):]
+    if not name or os.sep in name or name in (".", ".."):
+        return path
+    return "/workspace/uploads/" + name
+
+
+def path_for_mind(path: str) -> str:
+    """Path to show the mind for a file stored on the host.
+
+    With the sandbox on, a file under workspace/uploads is named
+    /workspace/uploads/<file>, which is where run_terminal reads it.
+    With the sandbox off, the host path is returned, because that is
+    where the host shell is looking.
+    """
+    if not path or not sandbox_enabled():
+        return path or ""
+    return container_upload_path(path)
 
 
 def to_container_path(source: str) -> str:

@@ -133,12 +133,15 @@ def build_notes(store, *, human_name: str) -> str:
             parts.append(
                 "Private workspace (run_terminal starts here): /workspace\n"
                 "That directory is the only host folder mounted into your Fedora container. "
+                "Chat uploads are files in /workspace/uploads/. You can read and change them from here. "
                 "Install tools with dnf install -y or pip install. They persist in the container. "
                 "You cannot see the host filesystem, this chat's database, or other minds."
             )
         else:
+            uploads = os.path.join(os.path.abspath(workspace), "uploads")
             parts.append(
-                f"Private workspace (run_terminal starts here): {os.path.abspath(workspace)}"
+                f"Private workspace (run_terminal starts here): {os.path.abspath(workspace)}\n"
+                f"Chat uploads are files in {uploads}."
             )
     personality = personality_prompt_block(store.get_state("personality"))
     if personality:
