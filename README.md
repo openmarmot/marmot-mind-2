@@ -8,6 +8,8 @@ Fresh rebuild of the original marmot-mind concept that drops the chat room and f
 ./start.sh
 ```
 
+The first run needs a container runtime (Docker by default). `./start.sh` builds the tool-sandbox image when it is missing. `MARMOT_SANDBOX=off ./start.sh` skips that and runs tools on the host. Details are in [Sandbox](#sandbox).
+
 Open **http://127.0.0.1:5050/**
 
 - The left pane is your minds. Create one with **+**.
@@ -48,13 +50,17 @@ Uptime is the time the loop has actually been running, including the wait betwee
 
 Host-touching tools (`run_terminal`, and the file and URL reads inside `look_at_image`, `attach_file`, and `web_search`) run in a container, one per mind. The think loop, the LLM calls, Flask, and each mind’s `mind.db` stay on the host.
 
-The image is `marmot-mind:sandbox`, built from `fedora:latest`. The container runs as root so a mind can `dnf install -y` and `pip install` (PEP 668 is turned off). Packages land in the container’s writable layer and survive later tool calls and app restarts. An existing container is never recreated, so a rebuilt image does not replace it.
+`./start.sh` checks that the container runtime is installed and the daemon is reachable, then builds `marmot-mind:sandbox` from `sandbox/Dockerfile` (`FROM fedora:latest`) when that image is not already local. A later start does not rebuild it.
+
+To pick up a newer Fedora base:
 
 ```bash
-docker build --pull -t marmot-mind:sandbox -f sandbox/Dockerfile sandbox
+./start.sh --rebuild-sandbox
 ```
 
-`--pull` refreshes `fedora:latest` before the build. Containers that already exist keep the base they were created with until that mind is deleted (which removes the container) and created again. The app does not recreate them for you.
+`MARMOT_SANDBOX_REBUILD=1` does the same thing. The build runs with `--pull`. Existing mind containers keep the base they were created with until that container is recreated. Delete the mind (the app runs `rm -f` on its container) and create it again to use the new image. The app does not recreate a container that already exists.
+
+The container runs as root so a mind can `dnf install -y` and `pip install` (PEP 668 is turned off). Packages land in the container’s writable layer and survive later tool calls and app restarts.
 
 Only `data/minds/<name>/workspace` is mounted, at `/workspace`. Chat uploads are stored in that folder at `workspace/uploads/` (`/workspace/uploads` in the container). The mind can read and change them with `run_terminal`, and the chat page reads the same files. `mind.db`, memory pages, and other minds are not visible inside. The container is created when the mind is created, started on the first tool that needs it if it is stopped, and left running between wakes. Deleting the mind runs `rm -f` on its container. If the container was removed outside the app, the next tool creates it again.
 
@@ -62,7 +68,7 @@ An existing mind that still has `data/minds/<name>/uploads/` is moved into `work
 
 Docker is the default runtime. Podman works if it accepts the same commands: `MARMOT_SANDBOX_RUNTIME=podman`.
 
-If the runtime is missing or the daemon is down, those tools fail with an error and do not run on the host. For local development without a container:
+If the runtime is missing or the daemon is down, `./start.sh` prints how to start it (for Docker, `sudo systemctl enable --now docker`) and exits. It does not launch an app whose tools would all fail. Starting the process some other way still makes those tools return an error; they do not run on the host. For local development without a container:
 
 ```bash
 MARMOT_SANDBOX=off ./start.sh
@@ -70,13 +76,16 @@ MARMOT_SANDBOX=off ./start.sh
 
 | Variable | Default | Effect |
 |---|---|---|
-| `MARMOT_SANDBOX` | `on` | `off` runs tools on the host |
+| `MARMOT_SANDBOX` | `on` | `off` runs tools on the host and skips the image setup in `./start.sh` |
+| `MARMOT_SANDBOX_REBUILD` | empty | `1` rebuilds the image with `--pull` before launch. Same as `--rebuild-sandbox` |
 | `MARMOT_SANDBOX_RUNTIME` | `docker` | runtime binary (`podman` is the same commands) |
 | `MARMOT_SANDBOX_IMAGE` | `marmot-mind:sandbox` | image tag |
 | `MARMOT_SANDBOX_CPUS` | `1` | `--cpus` |
 | `MARMOT_SANDBOX_MEMORY` | `1g` | `--memory` |
 | `MARMOT_SANDBOX_PIDS` | `512` | `--pids-limit` |
 | `MARMOT_SANDBOX_NETWORK` | empty | passed as `--network` when set; empty keeps the runtime’s default bridge |
+
+`./start.sh` reads the runtime and the image from the same place as the app (`SandboxConfig.from_env` in `code/sandbox.py`), including `MARMOT_SANDBOX_RUNTIME` and `MARMOT_SANDBOX_IMAGE`.
 
 `MARMOT_SANDBOX_NETWORK` is the hook for a network limit. Nothing sets it unless you do. Limits apply when the container is created. Remove the container (delete the mind) to pick up a new limit or a new image; a container that already exists is left as it is.
 

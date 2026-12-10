@@ -24,6 +24,8 @@ import subprocess
 import threading
 import time
 
+# start.sh reads the runtime and image through SandboxConfig.from_env.
+# These defaults are the only copy.
 IMAGE_NAME = "marmot-mind:sandbox"
 IMAGE_BASE = "fedora:latest"
 IMAGE_BASE_LABEL = "org.marmot.base"
