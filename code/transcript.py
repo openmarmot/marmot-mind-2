@@ -9,6 +9,7 @@ import os
 
 from clock import format_local, utcnow
 from images import prepare_for_model
+from sandbox import path_for_mind
 
 
 def place_unseen_last(transcript: list, unseen_ids: set) -> list:
@@ -80,7 +81,7 @@ def render_for_model(msg: dict, human_name: str) -> str:
             continue
         kind = "image" if att.get("kind") == "image" else "file"
         name = att.get("name") or kind
-        path = att.get("path") or ""
+        path = path_for_mind(att.get("path") or "")
         lines.append(f"[attached {kind} {name}: {path}]")
     return "\n".join(lines)
 

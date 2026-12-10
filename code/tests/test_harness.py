@@ -43,6 +43,16 @@ class AgentLoopRobustnessTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+        previous = os.environ.get("MARMOT_SANDBOX")
+        os.environ["MARMOT_SANDBOX"] = "off"
+
+        def restore():
+            if previous is None:
+                os.environ.pop("MARMOT_SANDBOX", None)
+            else:
+                os.environ["MARMOT_SANDBOX"] = previous
+
+        self.addCleanup(restore)
         self.store = MindStore(self.tmp.name, "ada")
         self.store.set_config("llm_base_url", "http://127.0.0.1:8000/v1")
         self.store.set_config("llm_model", "test-model")

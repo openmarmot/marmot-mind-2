@@ -2,6 +2,7 @@ import json
 import os
 import unittest
 from datetime import datetime
+from unittest import mock
 
 from clock import display_zone, format_duration, format_local, prompt_clock_line, zone_name
 from tools import get_tools
@@ -212,6 +213,22 @@ class TranscriptTests(unittest.TestCase):
         self.assertIn("local clock", text)
         self.assertIn("plan_next_wake", text)
         self.assertIn("[runtime]", text)
+        self.assertIn("/workspace/uploads/", text)
+
+    def test_upload_line_names_the_container_path_when_sandboxed(self):
+        host = "/tmp/data/minds/ada/workspace/uploads/ab_my notes.txt"
+        msg = _msg(1, "human", "file", attachments=[{
+            "kind": "file",
+            "name": "my notes.txt",
+            "path": host,
+        }])
+        with mock.patch.dict(os.environ, {"MARMOT_SANDBOX": "on"}):
+            text = render_for_model(msg, "Andrew")
+        self.assertIn("[attached file my notes.txt: /workspace/uploads/ab_my notes.txt]", text)
+        self.assertNotIn("/tmp/data", text)
+        with mock.patch.dict(os.environ, {"MARMOT_SANDBOX": "off"}):
+            text = render_for_model(msg, "Andrew")
+        self.assertIn(host, text)
 
 
 class ClockTests(unittest.TestCase):

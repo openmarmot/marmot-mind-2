@@ -2,14 +2,18 @@
 """Per-mind SQLite storage.
 
 Everything for one mind lives under data/minds/{username}/:
-mind.db (config, notes, this chat), memory/topics/, tool-calls/, uploads/.
-Each store has its own lock so minds do not block each other.
+mind.db (config, notes, this chat), memory/topics/, and workspace/.
+workspace/ is the only directory mounted into that mind's container.
+Chat uploads are files in workspace/uploads/, so the container sees them
+at /workspace/uploads. Each store has its own lock so minds do not block
+each other.
 """
 
 import os
 import re
 import json
 import secrets
+import shutil
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -23,21 +27,130 @@ def safe_filename(name: str) -> str:
     return base[:120]
 
 
+# Text columns that may quote an upload path. Attachment rows are updated
+# separately so the chat UI still receives a host path it can open.
+_TEXT_COLUMNS = (
+    ("messages", "text", "id"),
+    ("observations", "note", "id"),
+    ("activity", "detail", "id"),
+    ("mind_state", "value", "key"),
+    ("config", "value", "key"),
+)
+
+
+def _plain_upload_name(name: str) -> bool:
+    if not name or name in (".", ".."):
+        return False
+    return os.sep not in name and "/" not in name and "\\" not in name
+
+
+def _same_bytes(left: str, right: str) -> bool:
+    try:
+        if os.path.getsize(left) != os.path.getsize(right):
+            return False
+        with open(left, "rb") as a, open(right, "rb") as b:
+            while True:
+                chunk_a = a.read(1024 * 1024)
+                chunk_b = b.read(1024 * 1024)
+                if chunk_a != chunk_b:
+                    return False
+                if not chunk_a:
+                    return True
+    except OSError:
+        return False
+
+
+def rewrite_legacy_upload_text(
+    text: str,
+    *,
+    old_prefix: str,
+    container_prefix: str,
+    conflicts: set[str],
+    exact: list[tuple[str, str]],
+) -> str:
+    """Point stored text at /workspace/uploads/<file>.
+
+    `exact` is the list of attachment paths being moved, including a path
+    recorded before the data directory itself was moved. `old_prefix` covers
+    every other mention of this machine's old uploads directory. A name in
+    `conflicts` is still at the old path, so those mentions stay.
+    """
+    if not text:
+        return text or ""
+    for old, new in exact:
+        if not old or old == new or old not in text:
+            continue
+        if os.path.basename(old) in conflicts:
+            continue
+        text = text.replace(old, new)
+    if old_prefix and old_prefix in text:
+        text = _replace_upload_prefix(text, old_prefix, container_prefix, conflicts)
+    return text
+
+
+def _replace_upload_prefix(
+    text: str, old_prefix: str, container_prefix: str, conflicts: set[str]
+) -> str:
+    if not conflicts:
+        return text.replace(old_prefix, container_prefix)
+    parts: list[str] = []
+    i = 0
+    while True:
+        j = text.find(old_prefix, i)
+        if j < 0:
+            parts.append(text[i:])
+            break
+        rest = text[j + len(old_prefix):]
+        if _rest_is_conflict(rest, conflicts):
+            parts.append(text[i:j + len(old_prefix)])
+            i = j + len(old_prefix)
+            continue
+        parts.append(text[i:j])
+        parts.append(container_prefix)
+        i = j + len(old_prefix)
+    return "".join(parts)
+
+
+def _rest_is_conflict(rest: str, conflicts: set[str]) -> bool:
+    for name in conflicts:
+        if not rest.startswith(name):
+            continue
+        after = rest[len(name):]
+        if after == "" or after[0] in " \n\t\r\"'`<>()[]{}|,;":
+            return True
+    return False
+
+
 class MindStore:
     def __init__(self, data_root: str, username: str):
         self.username = username
         self.dir = os.path.join(data_root, username)
         os.makedirs(self.dir, exist_ok=True)
         self.db_path = os.path.join(self.dir, "mind.db")
-        self.tool_calls_dir = os.path.join(self.dir, "tool-calls")
-        os.makedirs(self.tool_calls_dir, exist_ok=True)
-        self.uploads_dir = os.path.join(self.dir, "uploads")
+        # The container bind-mounts only this directory. mind.db stays beside it,
+        # on the host, and is not visible inside the container.
+        self.workspace_dir = os.path.join(self.dir, "workspace")
+        os.makedirs(self.workspace_dir, exist_ok=True)
+        try:
+            os.chmod(self.workspace_dir, 0o777)
+        except OSError:
+            pass
+        self.tool_calls_dir = self.workspace_dir
+        # Inside the mount, so the container reads these at /workspace/uploads.
+        # The directory stays writable by the mind. The chat UI reads this
+        # same host folder.
+        self.uploads_dir = os.path.join(self.workspace_dir, "uploads")
         os.makedirs(self.uploads_dir, exist_ok=True)
+        try:
+            os.chmod(self.uploads_dir, 0o777)
+        except OSError:
+            pass
         self.memory_dir = os.path.join(self.dir, "memory")
         self.topics_dir = os.path.join(self.memory_dir, "topics")
         os.makedirs(self.topics_dir, exist_ok=True)
         self._lock = threading.RLock()
         self._init_schema()
+        self._migrate_legacy_uploads()
 
     @contextmanager
     def _connect(self):
@@ -321,6 +434,151 @@ class MindStore:
         path = os.path.join(self.memory_dir, "MEMORY.md")
         with open(path, "w", encoding="utf-8") as f:
             f.write("\n".join(lines))
+
+    # ----- legacy uploads (data/minds/{name}/uploads -> workspace/uploads) -----
+    def _migrate_legacy_uploads(self) -> None:
+        """Move the old uploads directory into the workspace and fix mind.db.
+
+        Idempotent. Files already at the new path with the same bytes are
+        dropped from the old directory. A different file with the same name
+        is left where it is, and references to that name are not rewritten.
+        Attachment paths become the new host path so the chat UI can read
+        them. Other text that named the old directory becomes
+        /workspace/uploads/<file>.
+        """
+        old_dir = os.path.join(self.dir, "uploads")
+        if os.path.realpath(old_dir) == os.path.realpath(self.uploads_dir):
+            return
+        conflicts = self._move_legacy_upload_files(old_dir)
+        self._rewrite_legacy_upload_refs(old_dir, conflicts)
+
+    def _move_legacy_upload_files(self, old_dir: str) -> set[str]:
+        """Move plain files. Returns names left behind because the new file differs."""
+        conflicts: set[str] = set()
+        if not os.path.isdir(old_dir) or os.path.islink(old_dir):
+            return conflicts
+        for name in os.listdir(old_dir):
+            if not _plain_upload_name(name):
+                continue
+            src = os.path.join(old_dir, name)
+            if os.path.islink(src) or not os.path.isfile(src):
+                continue
+            dst = os.path.join(self.uploads_dir, name)
+            if os.path.lexists(dst):
+                if os.path.isfile(dst) and not os.path.islink(dst) and _same_bytes(src, dst):
+                    try:
+                        os.remove(src)
+                    except OSError:
+                        pass
+                else:
+                    conflicts.add(name)
+                continue
+            try:
+                os.replace(src, dst)
+            except OSError:
+                try:
+                    shutil.move(src, dst)
+                except OSError:
+                    conflicts.add(name)
+                    continue
+        try:
+            os.rmdir(old_dir)
+        except OSError:
+            pass
+        return conflicts
+
+    def _rewrite_legacy_upload_refs(self, old_dir: str, conflicts: set[str]) -> None:
+        old_prefix = os.path.abspath(old_dir) + os.sep
+        container = "/workspace/uploads/"
+        exact: list[tuple[str, str]] = []
+        with self._connect() as conn:
+            rows = conn.execute("SELECT id, path FROM attachments").fetchall()
+            for row in rows:
+                path = row["path"] or ""
+                name = self._legacy_upload_name(path, old_prefix)
+                if not name or name in conflicts:
+                    continue
+                new_path = os.path.abspath(os.path.join(self.uploads_dir, name))
+                root = os.path.realpath(self.uploads_dir)
+                if os.path.realpath(os.path.dirname(new_path)) != root:
+                    continue
+                if path != new_path:
+                    conn.execute(
+                        "UPDATE attachments SET path = ? WHERE id = ?",
+                        (new_path, row["id"]),
+                    )
+                    exact.append((path, container + name))
+            transform = lambda text: rewrite_legacy_upload_text(
+                text,
+                old_prefix=old_prefix,
+                container_prefix=container,
+                conflicts=conflicts,
+                exact=exact,
+            )
+            for table, column, key in _TEXT_COLUMNS:
+                stored = conn.execute(f"SELECT {key}, {column} FROM {table}").fetchall()
+                for row in stored:
+                    old = row[column] or ""
+                    new = transform(old)
+                    if new != old:
+                        conn.execute(
+                            f"UPDATE {table} SET {column} = ? WHERE {key} = ?",
+                            (new, row[key]),
+                        )
+        self._rewrite_memory_texts(transform)
+
+    def _legacy_upload_name(self, path: str, old_prefix: str) -> str | None:
+        """Filename if path points at the old uploads directory, else None.
+
+        A path already under workspace/uploads is not legacy. A path from a
+        data directory that has since moved still matches /{name}/uploads/<file>.
+        """
+        if not path:
+            return None
+        new_prefix = os.path.abspath(self.uploads_dir) + os.sep
+        if path.startswith(new_prefix):
+            return None
+        if path.startswith(old_prefix):
+            rel = path[len(old_prefix):]
+        else:
+            suffix = f"{os.sep}{self.username}{os.sep}uploads{os.sep}"
+            idx = path.rfind(suffix)
+            if idx < 0:
+                return None
+            rel = path[idx + len(suffix):]
+        if not _plain_upload_name(rel):
+            return None
+        return rel
+
+    def _rewrite_memory_texts(self, transform) -> None:
+        """Same path rewrite in memory pages. Those are not in mind.db."""
+        if not os.path.isdir(self.memory_dir):
+            return
+        changed = False
+        for dirpath, dirnames, filenames in os.walk(self.memory_dir):
+            dirnames[:] = [d for d in dirnames if not d.startswith(".") and not os.path.islink(os.path.join(dirpath, d))]
+            for name in filenames:
+                if not name.endswith(".md") or name.startswith("."):
+                    continue
+                path = os.path.join(dirpath, name)
+                if os.path.islink(path) or not os.path.isfile(path):
+                    continue
+                try:
+                    with open(path, encoding="utf-8") as handle:
+                        text = handle.read()
+                except OSError:
+                    continue
+                new = transform(text)
+                if new == text:
+                    continue
+                try:
+                    with open(path, "w", encoding="utf-8") as handle:
+                        handle.write(new)
+                except OSError:
+                    continue
+                changed = True
+        if changed:
+            self._write_memory_index()
 
     # ----- chat -----
     def save_upload(self, data: bytes, name: str, *, kind: str, mime: str) -> dict:

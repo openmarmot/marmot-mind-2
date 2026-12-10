@@ -434,6 +434,38 @@
   .stat b { display: block; font-size: 15px; font-weight: 640; }
   .stat span { color: var(--faint); font-size: 12px; }
   #mind-stats { display: flex; flex-direction: column; gap: 22px; }
+  .container-state {
+    margin: 0;
+    font-size: 22px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    line-height: 1.2;
+  }
+  .container-state.running { color: var(--ok); }
+  .container-state.stopped { color: #e0b15a; }
+  .container-state.missing { color: #e09a3e; }
+  .container-state.unavailable { color: var(--danger); }
+  .container-state.unknown,
+  .container-state.off { color: var(--muted); }
+  .container-meta {
+    margin: 4px 0 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .container-meta div {
+    display: grid;
+    grid-template-columns: 108px 1fr;
+    gap: 8px;
+    font-size: 13px;
+  }
+  .container-meta dt { margin: 0; color: var(--faint); font-weight: 600; }
+  .container-meta dd {
+    margin: 0;
+    font-family: var(--mono);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
   .muted:empty { display: none; }
   .block { display: flex; flex-direction: column; gap: 6px; }
   .block h3 { margin: 0; font-size: 12px; color: var(--muted); font-weight: 650; letter-spacing: .04em; text-transform: uppercase; }
@@ -683,6 +715,10 @@ const state = {
 };
 
 let drawerMind = "";
+let containerFor = "";
+let containerInfo = null;
+let containerBusy = false;
+let containerAgain = false;
 let threadGen = 0;
 let ignoreScroll = false;
 const KEY_HINT = "Enter to send · Shift+Enter for a new line";
@@ -1220,6 +1256,76 @@ function personalityBlock(m) {
   return `<div class="block"><h3>Personality</h3>${body}<p class="muted">${escapeHtml(personalityMeta(m))}</p></div>${earlierNotes(m)}`;
 }
 
+function containerHtml() {
+  const m = current();
+  if (!m) return "";
+  if (containerFor !== m.username || !containerInfo) {
+    return `<div class="block container-block"><h3>Container</h3><p class="container-state unknown" role="status">Checking…</p></div>`;
+  }
+  const c = containerInfo;
+  const known = ["running", "stopped", "missing", "unavailable", "unknown", "off"];
+  const klass = known.includes(c.state) ? c.state : "unknown";
+  const label = escapeHtml(c.label || c.state || "Unknown");
+  const detail = c.detail ? `<p class="muted">${escapeHtml(c.detail)}</p>` : "";
+  const rows = [];
+  const add = (key, value) => {
+    if (value === undefined || value === null || value === "") return;
+    rows.push(`<div><dt>${escapeHtml(key)}</dt><dd>${escapeHtml(String(value))}</dd></div>`);
+  };
+  if (c.sandbox !== false) {
+    add("Name", c.name);
+    add("Image", c.image);
+    add("Base", c.base);
+    if (c.image_id) add("Image id", c.image_id);
+    if (c.image_created) add("Image created", fullStamp(c.image_created));
+    if (c.created) add("Created", fullStamp(c.created));
+    if (c.started) add("Started", fullStamp(c.started));
+    const lim = c.limits || {};
+    if (lim.cpus || lim.memory || lim.pids) {
+      const bits = [];
+      if (lim.cpus) bits.push(String(lim.cpus) + " CPU");
+      if (lim.memory) bits.push(String(lim.memory) + " memory");
+      if (lim.pids) bits.push(String(lim.pids) + " pids");
+      add("Limits", bits.join(" · "));
+    }
+  }
+  const meta = rows.length ? `<dl class="container-meta">${rows.join("")}</dl>` : "";
+  return `<div class="block container-block"><h3>Container</h3><p class="container-state ${klass}" role="status">${label}</p>${detail}${meta}</div>`;
+}
+
+async function refreshContainer() {
+  if (state.drawer !== "mind" || !drawerMind) return;
+  if (containerBusy) {
+    containerAgain = true;
+    return;
+  }
+  containerBusy = true;
+  const name = drawerMind;
+  try {
+    const data = await api(`/api/minds/${encodeURIComponent(name)}/container`);
+    if (state.drawer !== "mind" || drawerMind !== name) return;
+    containerFor = name;
+    containerInfo = data;
+    renderMindStats();
+  } catch (err) {
+    if (state.drawer !== "mind" || drawerMind !== name) return;
+    containerFor = name;
+    containerInfo = {
+      state: "unknown",
+      label: "Unknown",
+      detail: err.message || "Could not load container status",
+      sandbox: false,
+    };
+    renderMindStats();
+  } finally {
+    containerBusy = false;
+    if (containerAgain) {
+      containerAgain = false;
+      refreshContainer();
+    }
+  }
+}
+
 function renderMindStats() {
   const m = current();
   const host = $("mind-stats");
@@ -1237,6 +1343,7 @@ function renderMindStats() {
     ? `<div class="block"><h3>${label}</h3><p class="note">${escapeHtml(text)}</p></div>`
     : "";
   host.innerHTML = `
+    ${containerHtml()}
     <div class="stats">
       <div class="stat"><b>${escapeHtml(formatDuration(m.session_seconds))}</b><span>This run</span></div>
       <div class="stat"><b>${escapeHtml(formatDuration(m.uptime_seconds))}</b><span>Total uptime</span></div>
@@ -1286,7 +1393,12 @@ function fillMindDrawer(m) {
   $("m-brave").placeholder = m.config.brave_api_key_set ? "Key saved — type to replace" : "optional";
   $("m-toggle").textContent = m.loop_running ? "Stop" : "Start";
   drawerMind = m.username;
+  if (containerFor !== m.username) {
+    containerInfo = null;
+    containerFor = m.username;
+  }
   renderMindStats();
+  refreshContainer();
 }
 
 function openDrawer(which) {
@@ -1321,6 +1433,8 @@ function closeDrawer() {
   state.drawer = null;
   state.drawerReturn = null;
   drawerMind = "";
+  containerInfo = null;
+  containerFor = "";
   $("drawer").hidden = true;
   $("app").classList.remove("drawer-open");
   markDrawerButtons();
@@ -1882,6 +1996,7 @@ async function tick() {
   try {
     await refreshMinds();
     await pollMessages();
+    if (state.drawer === "mind") await refreshContainer();
     setOffline("");
   } catch (err) {
     setOffline("Can’t reach Marmot. Retrying…");
