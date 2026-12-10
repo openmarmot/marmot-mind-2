@@ -61,6 +61,8 @@ The page is one file, `code/templates/index.html`: plain CSS and one script. No 
 
 Human messages are the light bubbles, aligned to the end of the thread. The mind’s messages are darker, with a border, aligned to the start. A run of messages from the same speaker shows the name once. Timestamps use the host zone from `GET /api/settings` (`time_zone`). The thread stays where the reader left it unless they are already near the bottom; “New messages” jumps down. Enter sends, Shift+Enter inserts a newline. Below 800px the window shows either the mind list or the open chat, and the settings drawer covers that pane while it is open.
 
+The avatar dot (sidebar and chat header) is green while the loop is running and flashes while `thinking` is true. It turns blue when the loop is running, the mind is not thinking, and `next_wake_after` is still ahead — the same wake time the header already prints. A stopped loop draws no dot. Do not add a separate activity field for that.
+
 ## Tests
 
 ```bash

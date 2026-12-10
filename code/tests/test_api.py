@@ -88,6 +88,8 @@ class ApiTests(unittest.TestCase):
         self.assertIn("Message", html)
         self.assertIn("this computer's clock", html)
         self.assertIn("[hidden] { display: none !important; }", html)
+        self.assertIn(".dot.sleeping", html)
+        self.assertIn("wakeIsAhead", html)
         self.assertIn("These settings belong to", html)
         self.assertIn("Close settings", html)
         self.assertNotIn("America/Phoenix", html)
