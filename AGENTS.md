@@ -27,17 +27,20 @@ Minds still run on their own. `plan_next_wake` schedules the next tick. A human 
 | `sandbox/Dockerfile` | `fedora:latest` image `marmot-mind:sandbox` |
 | `code/prompts/system_prompt.txt` | Mechanics only. No job, no room |
 | `code/templates/index.html` | Sidebar of minds, chat, settings |
-| `start.sh` | Create the venv if needed and run the app |
+| `start.sh` | Create the venv if needed, ensure the sandbox image, and run the app |
 
 ## Running
 
 ```bash
 ./start.sh
+./start.sh --rebuild-sandbox
 ./start.sh --create alice --start-loop \
   --llm-url http://HOST:8000/v1 --llm-model MODEL
 ```
 
 Port: `MARMOT_PORT` or `--port` (default **5050**). Data dir: `data/` (override with `--data-dir`).
+
+`./start.sh` reads the runtime and image from `code/sandbox.py` (`SandboxConfig.from_env`). It exits if that runtime is missing or the daemon is not reachable. It builds `marmot-mind:sandbox` when the image is missing, and does not rebuild it on later starts. `--rebuild-sandbox` or `MARMOT_SANDBOX_REBUILD=1` rebuilds with `--pull`. Existing mind containers keep their old base until they are recreated. `MARMOT_SANDBOX=off` skips the check and the build.
 
 ## Architecture
 
@@ -54,7 +57,7 @@ Port: `MARMOT_PORT` or `--port` (default **5050**). Data dir: `data/` (override 
 - **Uptime** accumulates while the loop thread is running, including sleep between wakes. It is flushed at the end of each tick and on stop. The header shows the current run. Settings shows the total.
 - **Memory** is markdown pages under `data/minds/{name}/memory/topics/`. `remember` / `read_memory` / `forget`. `MEMORY.md` is generated.
 - **`run_terminal`** is bash in that mind’s container, cwd `/workspace` (the host directory `data/minds/{name}/workspace`). Plain stdout or stderr over 32k characters is spilled to a file there, with a short preview. JSON over 8k characters is saved beside it and the tool reply is a digest of the whole document, so a mind does not re-fetch the URL or parse it with a one-off script. This is deliberate.
-- **Sandbox.** One container per mind, `marmot-mind-<name>`, image `marmot-mind:sandbox` (`FROM fedora:latest`). It is created with the mind, removed with `rm -f` when the mind is deleted, and recreated only if it is missing. It is not recreated while it exists, so `dnf` and `pip` installs stay in the writable layer. It is left running across wakes; a tool starts it if it is stopped. The process inside is root. Only `workspace/` is mounted, and chat uploads live in that mount at `/workspace/uploads`. The mind can read and change those files. `mind.db` and other minds are not mounted. `MARMOT_SANDBOX=off` runs host-touching tools on the host and is for development. If the runtime is down, those tools return an error and do not fall back to the host. `MARMOT_SANDBOX_NETWORK`, when set, is passed as `--network`; unset leaves the runtime’s default bridge. Resource defaults are 1 CPU, 1g RAM, 512 pids (`MARMOT_SANDBOX_CPUS`, `MARMOT_SANDBOX_MEMORY`, `MARMOT_SANDBOX_PIDS`). Runtime binary: `MARMOT_SANDBOX_RUNTIME` (default `docker`).
+- **Sandbox.** One container per mind, `marmot-mind-<name>`, image `marmot-mind:sandbox` (`FROM fedora:latest`). It is created with the mind, removed with `rm -f` when the mind is deleted, and recreated only if it is missing. It is not recreated while it exists, so `dnf` and `pip` installs stay in the writable layer. It is left running across wakes; a tool starts it if it is stopped. The process inside is root. Only `workspace/` is mounted, and chat uploads live in that mount at `/workspace/uploads`. The mind can read and change those files. `mind.db` and other minds are not mounted. `MARMOT_SANDBOX=off` runs host-touching tools on the host and is for development. If the runtime is down, those tools return an error and do not fall back to the host. `./start.sh` refuses to launch in that case, and builds the image when `marmot-mind:sandbox` is missing. `--rebuild-sandbox` rebuilds it with `--pull`; a container that already exists keeps its old base. `MARMOT_SANDBOX_NETWORK`, when set, is passed as `--network`; unset leaves the runtime’s default bridge. Resource defaults are 1 CPU, 1g RAM, 512 pids (`MARMOT_SANDBOX_CPUS`, `MARMOT_SANDBOX_MEMORY`, `MARMOT_SANDBOX_PIDS`). Runtime binary: `MARMOT_SANDBOX_RUNTIME` (default `docker`).
 - **Which tools enter the container.** `run_terminal`, and the file and URL work inside `look_at_image`, `attach_file`, and `web_search`. `read_chat`, `search_chat`, `plan_next_wake`, focus, goals, observations, personality, and memory pages stay in the harness. Uploads are workspace files, read in the container like any other path. A host path such as `mind.db` is not opened on the host.
 - **Upload migration.** Opening a mind moves files from the old `data/minds/{name}/uploads/` directory into `workspace/uploads/`. It is safe to run again. Attachment paths in `mind.db` are rewritten to the new host path. Other text in that database, and memory pages, that named the old directory is rewritten to `/workspace/uploads/<file>`. A file that already exists at the new path with different bytes is left in the old directory and its references are not changed.
 - **`max_context`** is optional. When set, older tool rounds are shortened so a reply still fits. A think-loop reply asks for at most 32,768 tokens, and less when the prompt leaves less room than that. The request also gives back a fifth of the prompt estimate, because the server counts the rendered prompt higher than we do and rejects prompt plus `max_tokens` past its window. Think-loop requests do not send `temperature`.

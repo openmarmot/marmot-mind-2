@@ -1,7 +1,9 @@
 # Mind tool sandbox. One container per mind, started from this image.
 # The container runs as root so `dnf install -y` and `pip install` work.
 # PIP_BREAK_SYSTEM_PACKAGES and pip.conf turn off PEP 668 for that pip.
-# Rebuild with: docker build --pull -t marmot-mind:sandbox -f sandbox/Dockerfile sandbox
+# ./start.sh builds this image when it is missing.
+# ./start.sh --rebuild-sandbox refreshes fedora:latest (--pull). Existing
+# mind containers keep their old base until they are recreated.
 FROM fedora:latest
 
 LABEL org.marmot.base="fedora:latest"
