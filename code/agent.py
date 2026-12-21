@@ -25,7 +25,7 @@ from personality import (
     wake_reason_is_reflection,
 )
 from sandbox import configured_sandbox, sandbox_enabled
-from tools import execute_tool, get_tools, parse_tool_args
+from tools import execute_tool, get_tools, parse_tool_args, promote_atem_tool_calls
 from tools.context import ToolContext
 from tools.mind_tools import resolve_next_wake
 from transcript import (
@@ -347,6 +347,13 @@ def _extract_llm_message(data) -> tuple[dict | None, str | None]:
             tc_copy["function"] = fn_copy
             norm_tcs.append(tc_copy)
         msg["tool_calls"] = norm_tcs
+    content = msg.get("content")
+    if isinstance(content, str) and "<atem:invoke" in content.lower():
+        cleaned, lifted = promote_atem_tool_calls(content)
+        if lifted:
+            msg["content"] = cleaned or None
+            if not msg.get("tool_calls"):
+                msg["tool_calls"] = lifted
     return msg, None
 
 

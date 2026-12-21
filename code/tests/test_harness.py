@@ -585,5 +585,136 @@ class ToolSafetyAndPaginationTests(unittest.TestCase):
         self.assertEqual(json.loads(out)["status"], "error")
 
 
+class AtemToolCallTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        previous = os.environ.get("MARMOT_SANDBOX")
+        os.environ["MARMOT_SANDBOX"] = "off"
+
+        def restore():
+            if previous is None:
+                os.environ.pop("MARMOT_SANDBOX", None)
+            else:
+                os.environ["MARMOT_SANDBOX"] = previous
+
+        self.addCleanup(restore)
+        self.store = MindStore(self.tmp.name, "ada")
+        self.store.set_config("llm_base_url", "http://127.0.0.1:8000/v1")
+        self.store.set_config("llm_model", "test-model")
+
+    def test_extract_lifts_atem_blocks_and_doubled_names(self):
+        command = "pwd; ls -la\necho \"hi\""
+        content = (
+            "Checking the workspace.\n\n"
+            "<atem:function_calls>\n"
+            "<atem:invoke name=\"run_terminal.run_terminal\">\n"
+            f"<atem:parameter name=\"command\">{command}</atem:parameter>\n"
+            "</atem:invoke>\n"
+            "</atem:function_calls>\n\n"
+            "<atem:function_calls>\n"
+            "<atem:invoke name=\"read_chat.read_chat\">\n"
+            "<atem:parameter name=\"limit\">20</atem:parameter>\n"
+            "</atem:invoke>\n"
+            "</atem:function_calls>"
+        )
+        msg, err = agent._extract_llm_message({
+            "choices": [{"message": {"role": "assistant", "content": content}}]
+        })
+        self.assertIsNone(err)
+        self.assertEqual(msg["content"], "Checking the workspace.")
+        self.assertEqual(
+            [tc["function"]["name"] for tc in msg["tool_calls"]],
+            ["run_terminal", "read_chat"],
+        )
+        args = [json.loads(tc["function"]["arguments"]) for tc in msg["tool_calls"]]
+        self.assertEqual(args[0]["command"], command)
+        self.assertEqual(args[1]["limit"], 20)
+
+    def test_unknown_atem_example_stays_in_the_text(self):
+        content = (
+            "An example:\n"
+            "<atem:function_calls>\n"
+            "<atem:invoke name=\"example_tool_name.example_function_name\">\n"
+            "<atem:parameter name=\"example_parameter_1\">value_1</atem:parameter>\n"
+            "</atem:invoke>\n"
+            "</atem:function_calls>"
+        )
+        msg, err = agent._extract_llm_message({
+            "choices": [{"message": {"role": "assistant", "content": content}}]
+        })
+        self.assertIsNone(err)
+        self.assertNotIn("tool_calls", msg)
+        self.assertIn("example_function_name", msg["content"])
+
+    def test_existing_tool_calls_are_kept_and_markup_is_removed(self):
+        content = (
+            "Running pwd.\n"
+            "<atem:function_calls>\n"
+            "<atem:invoke name=\"run_terminal\">\n"
+            "<atem:parameter name=\"command\">pwd</atem:parameter>\n"
+            "</atem:invoke>\n"
+            "</atem:function_calls>"
+        )
+        msg, err = agent._extract_llm_message({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": content,
+                    "tool_calls": [{
+                        "id": "call_server",
+                        "type": "function",
+                        "function": {
+                            "name": "run_terminal",
+                            "arguments": "{\"command\": \"pwd\"}",
+                        },
+                    }],
+                }
+            }]
+        })
+        self.assertIsNone(err)
+        self.assertEqual(msg["content"], "Running pwd.")
+        self.assertEqual(len(msg["tool_calls"]), 1)
+        self.assertEqual(msg["tool_calls"][0]["id"], "call_server")
+
+    def test_think_loop_runs_atem_text_as_a_tool(self):
+        self.store.add_message("human", "set your focus")
+        turn1 = _fake_response(200, {
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": (
+                        "Setting focus.\n"
+                        "<atem:function_calls>\n"
+                        "<atem:invoke name=\"set_focus.set_focus\">\n"
+                        "<atem:parameter name=\"text\">Watch the market</atem:parameter>\n"
+                        "</atem:invoke>\n"
+                        "</atem:function_calls>"
+                    ),
+                }
+            }]
+        })
+        turn2 = _fake_response(200, {
+            "choices": [{
+                "message": {"role": "assistant", "content": "Focus is set."}
+            }]
+        })
+        with mock.patch("agent.requests.post", side_effect=[turn1, turn2]):
+            status = agent.run_think_loop(
+                self.store,
+                "You are a mind.",
+                human_name="Andrew",
+                session_seconds=10,
+                total_uptime=10,
+            )
+        self.assertIn("tools=set_focus", status)
+        self.assertEqual(self.store.get_state("focus"), "Watch the market")
+        posted = [m["text"] for m in self.store.recent_messages(10) if m["author"] == "mind"]
+        self.assertTrue(posted)
+        self.assertTrue(all("<atem:" not in text for text in posted))
+        self.assertIn("Setting focus.", posted)
+        self.assertIn("Focus is set.", posted)
+
+
 if __name__ == "__main__":
     unittest.main()

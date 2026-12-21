@@ -1,4 +1,8 @@
 -----------------------
+december 21 2026
+- Muse-Glimmer sometimes writes its tool call as <atem:function_calls> text in the reply instead of a tool_calls field. those blocks are now run as tools, and the markup is not posted. a doubled name such as run_terminal.run_terminal is the run_terminal tool. a block that does not name a known tool is left in the text
+
+-----------------------
 december 20 2026
 - minds now have an auto/manual LLM mode. auto reads the system-wide endpoint, model, and context window from settings on every loop, so one edit reaches all auto minds. manual keeps the mind's own copy, preserved when toggling back. new minds start on auto; existing minds stay manual. the brave key stays per-mind either way
 - removed a dead context-budget stage keyed on chat-room markers the transcript never emits, and stale comments
