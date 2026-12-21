@@ -25,7 +25,14 @@ from personality import (
     wake_reason_is_reflection,
 )
 from sandbox import configured_sandbox, sandbox_enabled
-from tools import execute_tool, get_tools, parse_tool_args, promote_atem_tool_calls
+from tools import (
+    canonicalize_tool_name,
+    execute_tool,
+    get_tools,
+    merge_promoted_tool_calls,
+    parse_tool_args,
+    promote_atem_tool_calls,
+)
 from tools.context import ToolContext
 from tools.mind_tools import resolve_next_wake
 from transcript import (
@@ -364,6 +371,9 @@ def _extract_llm_message(data) -> tuple[dict | None, str | None]:
             fn_copy = dict(fn)
             if not isinstance(tc_copy.get("id"), str):
                 tc_copy["id"] = "" if tc_copy.get("id") is None else str(tc_copy["id"])
+            raw_name = fn_copy.get("name")
+            if isinstance(raw_name, str):
+                fn_copy["name"] = canonicalize_tool_name(raw_name)
             raw_args = fn_copy.get("arguments")
             if raw_args is None:
                 fn_copy["arguments"] = "{}"
@@ -373,12 +383,12 @@ def _extract_llm_message(data) -> tuple[dict | None, str | None]:
             norm_tcs.append(tc_copy)
         msg["tool_calls"] = norm_tcs
     content = msg.get("content")
-    if isinstance(content, str) and "<atem:invoke" in content.lower():
+    if isinstance(content, str) and "<atem:" in content.lower():
         cleaned, lifted = promote_atem_tool_calls(content)
-        if lifted:
+        if lifted or cleaned != content:
             msg["content"] = cleaned or None
-            if not msg.get("tool_calls"):
-                msg["tool_calls"] = lifted
+            if lifted:
+                msg["tool_calls"] = merge_promoted_tool_calls(msg.get("tool_calls"), lifted)
     return msg, None
 
 

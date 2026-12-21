@@ -659,7 +659,53 @@ class AtemToolCallTests(unittest.TestCase):
         self.assertEqual(args[0]["command"], command)
         self.assertEqual(args[1]["limit"], 20)
 
-    def test_unknown_atem_example_stays_in_the_text(self):
+    def test_leading_word_name_is_the_tool(self):
+        content = (
+            "One real check.\n\n"
+            "<atem:function_calls>\n"
+            "<atem:invoke name=\"run_terminal.run\">\n"
+            "<atem:parameter name=\"command\">python3 api.py</atem:parameter>\n"
+            "</atem:invoke>\n"
+            "</atem:function_calls>\n"
+            "<atem:function_calls>\n"
+            "<atem:invoke name=\"read_memory.read\">\n"
+            "<atem:parameter name=\"title\">Chloes Traders plan</atem:parameter>\n"
+            "</atem:invoke>\n"
+            "</atem:function_calls>"
+        )
+        msg, err = agent._extract_llm_message({
+            "choices": [{"message": {"role": "assistant", "content": content}}]
+        })
+        self.assertIsNone(err)
+        self.assertEqual(msg["content"], "One real check.")
+        self.assertEqual(
+            [tc["function"]["name"] for tc in msg["tool_calls"]],
+            ["run_terminal", "read_memory"],
+        )
+        args = [json.loads(tc["function"]["arguments"]) for tc in msg["tool_calls"]]
+        self.assertEqual(args[0]["command"], "python3 api.py")
+        self.assertEqual(args[1]["title"], "Chloes Traders plan")
+
+    def test_any_suffix_on_a_known_tool_is_that_tool(self):
+        content = (
+            "<atem:function_calls>\n"
+            "<atem:invoke name=\"run_terminal.execute\">\n"
+            "<atem:parameter name=\"command\">pwd</atem:parameter>\n"
+            "</atem:invoke>\n"
+            "</atem:function_calls>"
+        )
+        msg, err = agent._extract_llm_message({
+            "choices": [{"message": {"role": "assistant", "content": content}}]
+        })
+        self.assertIsNone(err)
+        self.assertEqual(msg["content"], None)
+        self.assertEqual(msg["tool_calls"][0]["function"]["name"], "run_terminal")
+        self.assertEqual(
+            json.loads(msg["tool_calls"][0]["function"]["arguments"])["command"],
+            "pwd",
+        )
+
+    def test_unknown_atem_is_stripped_and_names_the_tool(self):
         content = (
             "An example:\n"
             "<atem:function_calls>\n"
@@ -672,8 +718,27 @@ class AtemToolCallTests(unittest.TestCase):
             "choices": [{"message": {"role": "assistant", "content": content}}]
         })
         self.assertIsNone(err)
-        self.assertNotIn("tool_calls", msg)
-        self.assertIn("example_function_name", msg["content"])
+        self.assertEqual(msg["content"], "An example:")
+        self.assertNotIn("<atem:", msg["content"])
+        call = msg["tool_calls"][0]
+        self.assertEqual(
+            call["function"]["name"],
+            "example_tool_name.example_function_name",
+        )
+        out = execute_tool(ToolContext(self.tmp.name), call)
+        self.assertIn("unknown tool", out)
+        self.assertIn("example_tool_name.example_function_name", out)
+
+    def test_atem_block_without_an_invoke_is_an_error_call(self):
+        content = "Before.\n<atem:function_calls></atem:function_calls>\nAfter."
+        msg, err = agent._extract_llm_message({
+            "choices": [{"message": {"role": "assistant", "content": content}}]
+        })
+        self.assertIsNone(err)
+        self.assertEqual(msg["content"], "Before.\n\nAfter.")
+        self.assertEqual(msg["tool_calls"][0]["function"]["name"], "")
+        out = execute_tool(ToolContext(self.tmp.name), msg["tool_calls"][0])
+        self.assertIn("missing tool name", out)
 
     def test_existing_tool_calls_are_kept_and_markup_is_removed(self):
         content = (
@@ -704,6 +769,87 @@ class AtemToolCallTests(unittest.TestCase):
         self.assertEqual(msg["content"], "Running pwd.")
         self.assertEqual(len(msg["tool_calls"]), 1)
         self.assertEqual(msg["tool_calls"][0]["id"], "call_server")
+
+    def test_structured_suffixed_name_is_the_tool(self):
+        msg, err = agent._extract_llm_message({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {
+                            "name": "run_terminal.run",
+                            "arguments": "{\"command\": \"pwd\"}",
+                        },
+                    }],
+                }
+            }]
+        })
+        self.assertIsNone(err)
+        self.assertEqual(msg["tool_calls"][0]["function"]["name"], "run_terminal")
+        self.assertEqual(msg["tool_calls"][0]["id"], "call_1")
+
+    def test_markup_for_a_different_tool_is_kept_beside_a_server_call(self):
+        content = (
+            "Checking both.\n"
+            "<atem:function_calls>\n"
+            "<atem:invoke name=\"run_terminal.run\">\n"
+            "<atem:parameter name=\"command\">ls</atem:parameter>\n"
+            "</atem:invoke>\n"
+            "</atem:function_calls>"
+        )
+        msg, err = agent._extract_llm_message({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": content,
+                    "tool_calls": [{
+                        "id": "call_server",
+                        "type": "function",
+                        "function": {
+                            "name": "set_focus",
+                            "arguments": "{\"text\": \"Watch the market\"}",
+                        },
+                    }],
+                }
+            }]
+        })
+        self.assertIsNone(err)
+        self.assertEqual(msg["content"], "Checking both.")
+        self.assertEqual(
+            [tc["function"]["name"] for tc in msg["tool_calls"]],
+            ["set_focus", "run_terminal"],
+        )
+        self.assertEqual(msg["tool_calls"][0]["id"], "call_server")
+        self.assertEqual(
+            json.loads(msg["tool_calls"][1]["function"]["arguments"])["command"],
+            "ls",
+        )
+
+    def test_atem_json_text_stays_text_and_numbers_stay_numbers(self):
+        content = (
+            "<atem:function_calls>\n"
+            "<atem:invoke name=\"run_terminal\">\n"
+            "<atem:parameter name=\"command\">true</atem:parameter>\n"
+            "</atem:invoke>\n"
+            "<atem:invoke name=\"read_chat\">\n"
+            "<atem:parameter name=\"limit\">20</atem:parameter>\n"
+            "</atem:invoke>\n"
+            "<atem:invoke name=\"run_terminal.run\">\n"
+            "<atem:parameter name=\"command\">{\"a\": 1}</atem:parameter>\n"
+            "</atem:invoke>\n"
+            "</atem:function_calls>"
+        )
+        msg, err = agent._extract_llm_message({
+            "choices": [{"message": {"role": "assistant", "content": content}}]
+        })
+        self.assertIsNone(err)
+        args = [json.loads(tc["function"]["arguments"]) for tc in msg["tool_calls"]]
+        self.assertEqual(args[0]["command"], "true")
+        self.assertEqual(args[1]["limit"], 20)
+        self.assertEqual(args[2]["command"], "{\"a\": 1}")
 
     def test_think_loop_runs_atem_text_as_a_tool(self):
         self.store.add_message("human", "set your focus")
@@ -742,6 +888,80 @@ class AtemToolCallTests(unittest.TestCase):
         self.assertTrue(all("<atem:" not in text for text in posted))
         self.assertIn("Setting focus.", posted)
         self.assertIn("Focus is set.", posted)
+
+    def test_structured_suffixed_wake_is_scheduled(self):
+        self.store.add_message("human", "come back later")
+        turn1 = _fake_response(200, {
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": "c1",
+                        "type": "function",
+                        "function": {
+                            "name": "plan_next_wake.plan",
+                            "arguments": "{\"delay_seconds\": 120, \"reason\": \"check the market\"}",
+                        },
+                    }],
+                }
+            }]
+        })
+        turn2 = _fake_response(200, {
+            "choices": [{
+                "message": {"role": "assistant", "content": "Scheduled."}
+            }]
+        })
+        with mock.patch("agent.requests.post", side_effect=[turn1, turn2]):
+            status = agent.run_think_loop(
+                self.store,
+                "You are a mind.",
+                human_name="Andrew",
+                session_seconds=10,
+                total_uptime=10,
+            )
+        self.assertIn("tools=plan_next_wake", status)
+        self.assertNotIn("no_wake_plan", status)
+        self.assertIn("check the market", self.store.get_state("next_wake_reason"))
+
+    def test_unknown_atem_error_is_sent_back_to_the_model(self):
+        self.store.add_message("human", "do the thing")
+        content = (
+            "<atem:function_calls>\n"
+            "<atem:invoke name=\"example_tool_name.example_function_name\">\n"
+            "<atem:parameter name=\"example_parameter_1\">value_1</atem:parameter>\n"
+            "</atem:invoke>\n"
+            "</atem:function_calls>"
+        )
+        sent = []
+
+        def fake_post(url, json=None, timeout=None):
+            sent.append(json)
+            if len(sent) == 1:
+                return _fake_response(200, {
+                    "choices": [{"message": {"role": "assistant", "content": content}}]
+                })
+            return _fake_response(200, {
+                "choices": [{"message": {"role": "assistant", "content": "That tool is not available."}}]
+            })
+
+        with mock.patch("agent.requests.post", side_effect=fake_post):
+            status = agent.run_think_loop(
+                self.store,
+                "You are a mind.",
+                human_name="Andrew",
+                session_seconds=10,
+                total_uptime=10,
+            )
+        self.assertIn("tools=example_tool_name.example_function_name", status)
+        tool_msgs = [m for m in sent[1]["messages"] if m.get("role") == "tool"]
+        self.assertEqual(len(tool_msgs), 1)
+        self.assertIn("unknown tool", tool_msgs[0]["content"])
+        self.assertIn("example_tool_name.example_function_name", tool_msgs[0]["content"])
+        posted = [m["text"] for m in self.store.recent_messages(10) if m["author"] == "mind"]
+        self.assertTrue(posted)
+        self.assertTrue(all("<atem:" not in text for text in posted))
+        self.assertIn("That tool is not available.", posted)
 
 
 if __name__ == "__main__":

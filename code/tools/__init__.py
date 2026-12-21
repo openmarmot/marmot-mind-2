@@ -86,8 +86,9 @@ _TOOL_EXECUTORS: Dict[str, Callable] = {
 # Muse-Glimmer writes tool calls as ATEM markup. TensorFold turns that into
 # OpenAI tool_calls only when the model addresses a tool channel. Markup that
 # lands in the user-facing message is returned as content, and the loop would
-# post it as chat. These blocks are the call. A doubled name such as
-# run_terminal.run_terminal is the bare tool run_terminal.
+# post it as chat. Every block is removed. The tool is the invoke name, or the
+# part before the dot when that part is a known tool. Any other name is passed
+# through so the loop can return an unknown-tool error.
 _ATEM_BLOCK_RE = re.compile(
     r"<atem:function_calls\b[^>]*>.*?</atem:function_calls>",
     re.IGNORECASE | re.DOTALL,
@@ -111,65 +112,148 @@ def _atem_attr(match: re.Match, group: int) -> str:
 
 
 def _decode_atem_value(raw: str):
+    """Decode a number. Leave every other value as the text the model wrote.
+
+    limit and delay_seconds need integers. A command whose text is valid JSON,
+    such as true, null, or an object, must stay text or run_terminal reports
+    an empty command.
+    """
     text = raw.strip()
     if text == "":
         return ""
     try:
-        return json.loads(text)
+        value = json.loads(text)
     except Exception:
         return text
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return text
+    return value
+
+
+def canonicalize_tool_name(name: str) -> str:
+    """Return the known tool this name refers to, or the name unchanged.
+
+    run_terminal, run_terminal.run_terminal, and run_terminal.run are all
+    run_terminal. A name that is not a known tool is left as written.
+    """
+    if not isinstance(name, str):
+        return ""
+    cleaned = name.strip()
+    if not cleaned:
+        return ""
+    return _normalize_atem_name(cleaned) or cleaned
 
 
 def _normalize_atem_name(name: str) -> str | None:
     if name in _TOOL_EXECUTORS:
         return name
-    head, sep, tail = name.partition(".")
-    if sep and head == tail and head in _TOOL_EXECUTORS:
+    head, sep, _tail = name.partition(".")
+    if sep and head in _TOOL_EXECUTORS:
         return head
     return None
 
 
+def _append_atem_call(calls: list, name: str, args: dict):
+    calls.append({
+        "id": f"call_atem_{len(calls) + 1}",
+        "type": "function",
+        "function": {
+            "name": name,
+            "arguments": json.dumps(args, ensure_ascii=False),
+        },
+    })
+
+
+def _invoke_args(body: str) -> dict:
+    args = {}
+    for param in _ATEM_PARAM_RE.finditer(body or ""):
+        args[_atem_attr(param, 1)] = _decode_atem_value(param.group(3))
+    return args
+
+
+def _record_invoke(calls: list, attrs: str, body: str):
+    name_match = _ATEM_NAME_ATTR_RE.search(attrs or "")
+    raw = _atem_attr(name_match, 1) if name_match else ""
+    name = _normalize_atem_name(raw) if raw else None
+    _append_atem_call(calls, name or raw, _invoke_args(body))
+
+
+def _consume_atem_block(calls: list, block: str) -> str:
+    invokes = list(_ATEM_INVOKE_RE.finditer(block))
+    if not invokes:
+        _append_atem_call(calls, "", {})
+        return ""
+    for inv in invokes:
+        _record_invoke(calls, inv.group(1) or "", inv.group(2) or "")
+    return ""
+
+
 def promote_atem_tool_calls(content: str) -> tuple[str, list]:
-    """Lift known ATEM invokes out of assistant text.
+    """Remove ATEM function-call markup from assistant text.
 
     Returns the text with those blocks removed, and OpenAI-shaped tool calls.
-    A block that names anything other than a known tool is left in the text.
+    A known tool name, including a suffix after a dot, is that tool. Any other
+    name is kept as written so the caller gets an unknown-tool error. A block
+    with no invoke still becomes a call, and that call has no tool name.
     """
-    if not content or "<atem:invoke" not in content.lower():
+    if not content or "<atem:" not in content.lower():
         return content, []
     calls = []
-
-    def replace(match: re.Match) -> str:
-        block = match.group(0)
-        found = []
-        invokes = list(_ATEM_INVOKE_RE.finditer(block))
-        if not invokes:
-            return block
-        for inv in invokes:
-            name_match = _ATEM_NAME_ATTR_RE.search(inv.group(1) or "")
-            if name_match is None:
-                return block
-            name = _normalize_atem_name(_atem_attr(name_match, 1))
-            if name is None:
-                return block
-            args = {}
-            for param in _ATEM_PARAM_RE.finditer(inv.group(2) or ""):
-                args[_atem_attr(param, 1)] = _decode_atem_value(param.group(3))
-            found.append((name, args))
-        for name, args in found:
-            calls.append({
-                "id": f"call_atem_{len(calls) + 1}",
-                "type": "function",
-                "function": {
-                    "name": name,
-                    "arguments": json.dumps(args, ensure_ascii=False),
-                },
-            })
-        return ""
-
-    cleaned = _ATEM_BLOCK_RE.sub(replace, content)
+    cleaned = _ATEM_BLOCK_RE.sub(lambda m: _consume_atem_block(calls, m.group(0)), content)
+    cleaned = _ATEM_INVOKE_RE.sub(lambda m: _consume_atem_block(calls, m.group(0)), cleaned)
+    unclosed = re.search(r"<atem:(?:function_calls|invoke)\b", cleaned, re.IGNORECASE)
+    if unclosed:
+        tail = cleaned[unclosed.start():]
+        name_match = _ATEM_NAME_ATTR_RE.search(tail)
+        raw = _atem_attr(name_match, 1) if name_match else ""
+        name = _normalize_atem_name(raw) if raw else None
+        _append_atem_call(calls, name or raw, _invoke_args(tail))
+        cleaned = cleaned[:unclosed.start()]
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
     return cleaned, calls
+
+
+def _call_signature(call: dict) -> str:
+    fn = call.get("function") or {}
+    name = canonicalize_tool_name(fn.get("name") or "")
+    raw = fn.get("arguments")
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw) if raw.strip() else {}
+        except Exception:
+            parsed = raw
+    elif raw is None:
+        parsed = {}
+    else:
+        parsed = raw
+    if isinstance(parsed, dict):
+        try:
+            args = json.dumps(parsed, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        except Exception:
+            args = str(parsed)
+    else:
+        args = str(parsed)
+    return name + "\n" + args
+
+
+def merge_promoted_tool_calls(existing, lifted: list) -> list:
+    """Keep server tool calls. Add markup calls that are not the same call.
+
+    An exact duplicate is skipped so a tool the server already parsed does not
+    run twice. A different tool, or the same tool with different arguments,
+    still runs.
+    """
+    if not existing:
+        return list(lifted)
+    seen = {_call_signature(call) for call in existing}
+    merged = list(existing)
+    for call in lifted:
+        sig = _call_signature(call)
+        if sig in seen:
+            continue
+        seen.add(sig)
+        merged.append(call)
+    return merged
 
 
 def parse_tool_args(raw) -> tuple[dict | None, str | None]:
@@ -198,8 +282,9 @@ def execute_tool(ctx: ToolContext, tool_call: dict) -> str:
     if not isinstance(fn, dict):
         return json.dumps({"status": "error", "message": "malformed tool call"})
     name = fn.get("name") or ""
-    if not isinstance(name, str) or not name:
+    if not isinstance(name, str) or not name.strip():
         return json.dumps({"status": "error", "message": "missing tool name"})
+    name = canonicalize_tool_name(name)
     args, err = parse_tool_args(fn.get("arguments"))
     if err is not None:
         return json.dumps({"status": "error", "message": err})

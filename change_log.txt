@@ -1,5 +1,7 @@
 -----------------------
 december 21 2026
+- a structured tool call named run_terminal.run is the run_terminal tool, same as the markup. markup that names a different call still runs when the message already has a tool call. an exact duplicate does not run twice. an atem parameter is decoded as a number only, so a command of true, null, or a JSON object stays that text
+- every <atem:function_calls> block is removed from the reply. a known tool still runs, including when the name has a suffix such as run_terminal.run. an unknown name is sent back to the model as an error and is not posted. a block with no invoke is an error too
 - human messages that scroll out of the 48-message chat are kept in the notes, whole. that window was dropping the opening instructions, including a game token and address, once a mind had posted enough status lines
 - memory pages are included in full, smallest first, until 24k characters. a page that does not fit is title-only. the old 160-character first line was cutting a bearer token and showing the cut as the page. a second heading no longer blanks the drawer summary
 - a long think loop drops old tool rounds before it drops chat. read_chat's latest page includes the oldest human message when that message is off the page
