@@ -120,21 +120,37 @@ def _public_settings(data: dict | None = None) -> dict:
     }
 
 
-def _apply_llm_fields(setter, body: dict) -> None:
-    """Persist non-blank LLM fields. A blank brave key clears it when the key is present."""
-    if "llm_base_url" in body:
-        url = _fix_url(body.get("llm_base_url") or "")
-        if url:
-            setter("llm_base_url", url)
-    if "llm_model" in body:
-        model = (body.get("llm_model") or "").strip()
-        if model:
-            setter("llm_model", model)
+def _parse_llm_mode(value):
+    """'auto' or 'manual'. Raises ValueError on anything else."""
+    if not isinstance(value, str):
+        raise ValueError("llm_mode must be 'auto' or 'manual'")
+    mode = value.strip().lower()
+    if mode not in ("auto", "manual"):
+        raise ValueError("llm_mode must be 'auto' or 'manual'")
+    return mode
+
+
+def _apply_llm_fields(setter, body: dict, *, include_llm: bool = True) -> None:
+    """Persist non-blank LLM fields. A blank brave key clears it when the key is present.
+
+    With include_llm False (a mind on auto), the LLM fields are skipped: auto
+    minds read the system-wide settings live. The Brave key is per-mind and
+    still applies.
+    """
+    if include_llm:
+        if "llm_base_url" in body:
+            url = _fix_url(body.get("llm_base_url") or "")
+            if url:
+                setter("llm_base_url", url)
+        if "llm_model" in body:
+            model = (body.get("llm_model") or "").strip()
+            if model:
+                setter("llm_model", model)
+        if "max_context" in body:
+            setter("max_context", _parse_max_context(body.get("max_context")))
     if "brave_api_key" in body:
         key = (body.get("brave_api_key") or "").strip()
         setter("brave_api_key", key or None)
-    if "max_context" in body:
-        setter("max_context", _parse_max_context(body.get("max_context")))
 
 
 def _mind_or_404(username: str):
@@ -151,9 +167,6 @@ def _sorted_minds() -> list:
         preview = snap.get("preview") or {}
         stamp = preview.get("at") or snap.get("created_at") or ""
         rows.append((stamp, snap["username"].lower(), snap))
-    rows.sort(key=lambda item: (item[0], item[1]), reverse=True)
-    # Newest chat first, but an empty stamp sorts last once reversed... 
-    # An empty string is smallest, so reverse puts empty first. Split them.
     dated = [item for item in rows if item[0]]
     undated = [item for item in rows if not item[0]]
     dated.sort(key=lambda item: item[0], reverse=True)
@@ -278,7 +291,11 @@ def create_app(data_dir: str | None = None) -> Flask:
         if not isinstance(body, dict):
             return jsonify({"error": "JSON object body required"}), 400
         try:
-            _apply_llm_fields(rt.store.set_config, body)
+            mode = rt.llm_mode()
+            if "llm_mode" in body:
+                mode = _parse_llm_mode(body.get("llm_mode"))
+                rt.store.set_config("llm_mode", mode)
+            _apply_llm_fields(rt.store.set_config, body, include_llm=(mode == "manual"))
         except ValueError as e:
             return jsonify({"error": str(e)}), 400
         return jsonify({"ok": True, "mind": rt.snapshot()})

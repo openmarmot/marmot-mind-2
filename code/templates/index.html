@@ -424,6 +424,9 @@
     box-shadow: 0 0 0 3px rgba(142, 176, 255, .28);
   }
   .field input:focus-visible { outline: none; }
+  .field input:disabled { opacity: .55; cursor: not-allowed; }
+  .mode-opts { display: flex; gap: 16px; flex-wrap: wrap; font-weight: 450; color: var(--text); }
+  .mode-opts label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
   .row-btns { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
   .stats {
     display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
@@ -629,7 +632,7 @@
         <button class="icon-btn" id="close-drawer" type="button" aria-label="Close settings" title="Close">✕</button>
       </header>
       <div class="body" id="drawer-defaults" hidden>
-        <p class="muted" id="clock-note" style="margin:0">Defaults are copied onto a new mind. Your name is what that mind calls you. Times use this computer's clock, the same one the mind uses.</p>
+        <p class="muted" id="clock-note" style="margin:0">System-wide auto settings. Minds set to Auto use these live — change them and auto minds pick them up on their next loop. New minds start on Auto. Your name is what minds call you. Times use this computer's clock, the same one the mind uses.</p>
         <label class="field">Your name
           <input id="d-name" type="text" maxlength="40" autocomplete="off">
         </label>
@@ -649,11 +652,17 @@
           </div>
         </div>
         <div class="row-btns">
-          <button class="btn" id="d-save" type="button">Save defaults</button>
+          <button class="btn" id="d-save" type="button">Save auto settings</button>
         </div>
       </div>
       <div class="body" id="drawer-mind" hidden>
         <p class="muted" id="mind-blurb" style="margin:0">This mind’s model. A blank endpoint or model is left as it is. A blank context window clears the limit.</p>
+        <div class="field">LLM settings
+          <div class="mode-opts">
+            <label><input type="radio" name="m-mode" id="m-mode-auto" value="auto"> Auto <span class="muted">— system-wide</span></label>
+            <label><input type="radio" name="m-mode" id="m-mode-manual" value="manual"> Manual <span class="muted">— this mind</span></label>
+          </div>
+        </div>
         <label class="field">LLM endpoint
           <input id="m-url" type="text" autocomplete="off">
         </label>
@@ -1382,13 +1391,37 @@ function markDrawerButtons() {
   $("open-defaults").setAttribute("aria-expanded", defaultsOpen ? "true" : "false");
 }
 
+function mindMode() {
+  return document.querySelector('input[name="m-mode"]:checked')?.value || "manual";
+}
+
+// Fill the LLM fields from the mind's snapshot and lock them while on Auto.
+// Auto shows the effective system-wide values; manual shows this mind's own.
+function fillMindLlmFields(m, mode) {
+  const src = mode === "auto" ? (m.config.effective_llm || {}) : m.config;
+  $("m-mode-auto").checked = mode === "auto";
+  $("m-mode-manual").checked = mode === "manual";
+  $("m-url").value = src.llm_base_url || "";
+  $("m-model").value = src.llm_model || "";
+  $("m-context").value = src.max_context || "";
+  const locked = mode === "auto";
+  $("m-url").disabled = locked;
+  $("m-model").disabled = locked;
+  $("m-context").disabled = locked;
+  $("mind-blurb").textContent = locked
+    ? "On Auto, this mind uses the system-wide settings. Edit them from the gear at the bottom of the mind list."
+    : "These settings belong to " + m.username
+      + ". A blank endpoint or model is left as it is. A blank context window clears the limit.";
+}
+
+function syncMindMode() {
+  const m = current();
+  if (m) fillMindLlmFields(m, mindMode());
+}
+
 function fillMindDrawer(m) {
   setDrawerScope("This mind", m.username);
-  $("mind-blurb").textContent = "These settings belong to " + m.username
-    + ". A blank endpoint or model is left as it is. A blank context window clears the limit.";
-  $("m-url").value = m.config.llm_base_url || "";
-  $("m-model").value = m.config.llm_model || "";
-  $("m-context").value = m.config.max_context || "";
+  fillMindLlmFields(m, m.config.llm_mode || "manual");
   $("m-brave").value = "";
   $("m-brave").placeholder = m.config.brave_api_key_set ? "Key saved — type to replace" : "optional";
   $("m-toggle").textContent = m.loop_running ? "Stop" : "Start";
@@ -1412,7 +1445,7 @@ function openDrawer(which) {
   if (which === "defaults") {
     drawerMind = "";
     const s = state.settings;
-    setDrawerScope("New minds", "Defaults");
+    setDrawerScope("System-wide", "Auto settings");
     $("d-name").value = s.display_name || "You";
     $("d-url").value = s.llm_base_url || "";
     $("d-model").value = s.llm_model || "";
@@ -1684,7 +1717,7 @@ async function saveDefaults(extra) {
   state.threadSig = "";
   updateChrome();
   if (state.messages.length) renderThread();
-  toast("Defaults saved");
+  toast("Auto settings saved");
   $("d-brave").value = "";
   $("d-brave").placeholder = state.settings.brave_api_key_set ? "Key saved — type to replace" : "optional";
 }
@@ -1692,11 +1725,13 @@ async function saveDefaults(extra) {
 async function saveMind(extra) {
   const m = current();
   if (!m) return;
-  const body = Object.assign({
-    llm_base_url: $("m-url").value,
-    llm_model: $("m-model").value,
-    max_context: $("m-context").value,
-  }, extra || {});
+  const mode = mindMode();
+  const body = Object.assign({ llm_mode: mode }, extra || {});
+  if (mode === "manual") {
+    body.llm_base_url = $("m-url").value;
+    body.llm_model = $("m-model").value;
+    body.max_context = $("m-context").value;
+  }
   const brave = $("m-brave").value.trim();
   if (brave) body.brave_api_key = brave;
   const data = await api(`/api/minds/${encodeURIComponent(m.username)}/config`, { method: "POST", body });
@@ -1890,6 +1925,8 @@ $("m-brave-clear").addEventListener("click", () => {
   $("m-brave").value = "";
   saveMind({ brave_api_key: "" }).catch((err) => toast(err.message));
 });
+$("m-mode-auto").addEventListener("change", syncMindMode);
+$("m-mode-manual").addEventListener("change", syncMindMode);
 $("m-clear").addEventListener("click", async () => {
   const m = current();
   if (!m || !confirm("Clear this chat? Notes and memory stay.")) return;

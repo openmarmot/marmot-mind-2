@@ -1,4 +1,9 @@
 -----------------------
+december 20 2026
+- minds now have an auto/manual LLM mode. auto reads the system-wide endpoint, model, and context window from settings on every loop, so one edit reaches all auto minds. manual keeps the mind's own copy, preserved when toggling back. new minds start on auto; existing minds stay manual. the brave key stays per-mind either way
+- removed a dead context-budget stage keyed on chat-room markers the transcript never emits, and stale comments
+
+-----------------------
 december 4 2026
 - a mind is asked about its personality note once a day, in the status block after the chat. the first loop only starts the 24 hour wait. an existing note is left in place. the ask says to record a tendency already shown, or correct a stale fact, and to leave the note when it is still true
 - replacing the note keeps the previous text, up to 12. writing the same text again does not add one

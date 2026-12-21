@@ -20,6 +20,21 @@ _MAX_SLEEP_SECONDS = 24 * 3600
 _DEFAULT_SLEEP_SECONDS = 300.0
 
 
+def _coerce_max_context(value) -> int | None:
+    """Positive int context limit, or None for no limit."""
+    if isinstance(value, bool):
+        return None
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return None
+    return n if n > 0 else None
+
+
+def _text_setting(value) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
 def _personality_history(store: MindStore) -> list:
     history = store.get_state("personality_history")
     if not isinstance(history, list):
@@ -95,8 +110,37 @@ class MindRuntime:
     def username(self) -> str:
         return self.store.username
 
+    def llm_mode(self) -> str:
+        mode = self.store.get_config("llm_mode")
+        return mode if mode in ("auto", "manual") else "manual"
+
+    def effective_llm(self) -> dict:
+        """LLM settings this mind will use on its next call.
+
+        Auto reads the system-wide settings live, so an edit there reaches
+        every auto mind without touching their stored values. Manual reads
+        the mind's own config. The Brave key is not part of this: it stays
+        per-mind.
+        """
+        if self.llm_mode() == "auto":
+            try:
+                data = self.settings_getter() or {}
+            except Exception:
+                data = {}
+            return {
+                "llm_base_url": _text_setting(data.get("llm_base_url")),
+                "llm_model": _text_setting(data.get("llm_model")),
+                "max_context": _coerce_max_context(data.get("max_context")),
+            }
+        return {
+            "llm_base_url": _text_setting(self.store.get_config("llm_base_url")),
+            "llm_model": _text_setting(self.store.get_config("llm_model")),
+            "max_context": _coerce_max_context(self.store.get_config("max_context")),
+        }
+
     def llm_ready(self) -> bool:
-        return bool(self.store.get_config("llm_base_url") and self.store.get_config("llm_model"))
+        eff = self.effective_llm()
+        return bool(eff["llm_base_url"] and eff["llm_model"])
 
     def on_human_message(self) -> None:
         """Wake so this mind can read a new human message.
@@ -174,6 +218,7 @@ class MindRuntime:
                     human_name=self._human_name(),
                     session_seconds=max(0.0, time.monotonic() - self._session_mark) if self.loop_running else 0.0,
                     total_uptime=float(self.store.get_state("uptime_seconds") or 0) + self._uptime_pending(),
+                    llm=self.effective_llm(),
                 )
             finally:
                 self.thinking = False
@@ -340,11 +385,13 @@ class MindRuntime:
             "thinking": bool(self.thinking),
             "llm_ready": self.llm_ready(),
             "config": {
+                "llm_mode": self.llm_mode(),
                 "llm_base_url": self.store.get_config("llm_base_url") or "",
                 "llm_model": self.store.get_config("llm_model") or "",
                 "max_context": self.store.get_config("max_context") or None,
                 "loop_enabled": bool(self.store.get_config("loop_enabled")),
                 "brave_api_key_set": bool(self.store.get_config("brave_api_key")),
+                "effective_llm": self.effective_llm(),
             },
             "uptime_seconds": round(stored + pending, 3),
             "session_seconds": round(session, 3),
@@ -449,6 +496,7 @@ class MindManager:
             store = MindStore(self.mind_root, username)
             store.set_config("created_at", utcnow_iso())
             store.set_config("loop_enabled", False)
+            store.set_config("llm_mode", "auto")
             store.set_state("last_seen_message_id", 0)
             if llm_base_url:
                 store.set_config("llm_base_url", llm_base_url)

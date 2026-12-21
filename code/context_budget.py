@@ -208,54 +208,6 @@ def _clip(text: str, limit: int) -> str:
     return text[:lo] + note
 
 
-def _shrink_context_text(text: str, limit: int) -> tuple[str, str | None]:
-    """Drop oldest chat blocks, then clip, until the text fits."""
-    if estimate_tokens(text) <= limit:
-        return text, None
-    marker = "--- Recent chat room messages ---"
-    if marker not in text:
-        return _clip(text, limit), "prompt clipped to fit context"
-    head, rest = text.split(marker, 1)
-    # rest is "\n" + chat blocks + optional newer sections
-    suffix = ""
-    new_marker = "--- NEW messages since last loop ---"
-    if new_marker in rest:
-        rest, suffix = rest.split(new_marker, 1)
-        suffix = new_marker + suffix
-    chunks = []
-    trailing = []
-    for part in rest.split("\n\n"):
-        stripped = part.lstrip("\n")
-        if stripped.startswith("#") and not trailing:
-            chunks.append(stripped)
-        elif stripped.strip():
-            trailing.append(part.strip("\n"))
-    if trailing:
-        extra = "\n\n".join(trailing)
-        suffix = (extra + "\n\n" + suffix) if suffix else extra
-
-    omitted = 0
-    def assembled(note: str) -> str:
-        body = head + marker + "\n"
-        if note:
-            body += note + "\n\n"
-        if chunks:
-            body += "\n\n".join(chunks)
-        if suffix:
-            body += "\n\n" + suffix
-        return body
-
-    while chunks and estimate_tokens(assembled("")) > limit:
-        chunks.pop(0)
-        omitted += 1
-    note = f"Older chat omitted ({omitted} messages) to fit the context window." if omitted else ""
-    text_out = assembled(note)
-    if estimate_tokens(text_out) <= limit:
-        return text_out, (f"omitted {omitted} older chat messages" if omitted else None)
-    clipped = _clip(text_out, limit)
-    return clipped, "prompt clipped to fit context"
-
-
 def _assemble(head: list, groups: list, summary: str | None) -> list:
     out = list(head)
     if summary:
@@ -327,22 +279,6 @@ def fit_messages(messages: list, max_context: int, tools=None) -> tuple[list, li
         messages = _assemble(head, groups, "\n".join(dropped))
     if dropped:
         notes.append(f"summarized {len(dropped)} earlier tool rounds")
-    if not over():
-        return messages, _dedupe(notes)
-
-    # The context block itself is too big: drop oldest chat, then clip.
-    for msg in messages:
-        if msg.get("role") != "user":
-            continue
-        content = msg.get("content")
-        if not isinstance(content, str) or "--- Recent chat room messages ---" not in content:
-            continue
-        room = limit - (estimate_messages(messages) - _content_tokens(content))
-        shrunk, note = _shrink_context_text(content, max(1, room))
-        msg["content"] = shrunk
-        if note:
-            notes.append(note)
-        break
     if not over():
         return messages, _dedupe(notes)
 

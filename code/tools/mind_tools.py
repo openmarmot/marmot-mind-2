@@ -4,7 +4,7 @@ from datetime import timezone
 
 from clock import after_seconds_iso, format_local, parse_local_at, seconds_until, utcnow
 
-# Side effects (persist to store) are applied by the agent loop in mind.py.
+# Side effects (persist to store) are applied by the agent loop in agent.py.
 # These executors return confirmation payloads for the LLM.
 
 _MIN_WAKE_SECONDS = 20
