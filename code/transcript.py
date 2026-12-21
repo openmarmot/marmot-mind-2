@@ -33,6 +33,49 @@ def place_unseen_last(transcript: list, unseen_ids: set) -> list:
     return answered + pending
 
 
+# Human lines that have left the chat window. Kept whole. A cut line was
+# how a bearer token lost its last characters and still looked usable.
+_HUMAN_NOTE_CHARS = 16_000
+
+
+def kept_human_note(messages: list, human_name: str, budget: int = _HUMAN_NOTE_CHARS) -> str:
+    """Human messages that are no longer in the transcript, uncut.
+
+    The oldest message is taken first. Later ones fill what remains, newest
+    first. A message that does not fit is left out, not shortened.
+    """
+    messages = list(messages or [])
+    if not messages or budget <= 0:
+        return ""
+    ordered = [messages[0]] + list(reversed(messages[1:]))
+    chosen = []
+    used = 0
+    skipped = 0
+    seen = set()
+    for msg in ordered:
+        mid = int(msg["id"])
+        if mid in seen:
+            continue
+        seen.add(mid)
+        text = render_for_model(msg, human_name)
+        extra = len(text) + (2 if chosen else 0)
+        if used + extra > budget:
+            skipped += 1
+            continue
+        chosen.append((mid, text))
+        used += extra
+    if not chosen:
+        return ""
+    chosen.sort()
+    body = "\n\n".join(text for _, text in chosen)
+    if skipped:
+        body += (
+            "\n\nOther messages from the human did not fit here. "
+            "search_chat or read_chat can page them."
+        )
+    return body
+
+
 def choose_transcript(recent: list, unseen_human: list, limit: int = 48) -> tuple[list, bool]:
     """Merge recent messages with unseen human ones, oldest first.
 

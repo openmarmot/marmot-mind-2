@@ -75,7 +75,23 @@ class NotesSplitTests(unittest.TestCase):
         self.assertIn("Why this loop started: message from the human", status)
         self.assertIn("Previous loop:", status)
         self.assertIn("Earlier messages exist", status)
+        self.assertIn("Human messages that scrolled out are in the notes", status)
         self.assertNotIn("Reflection:", status)
+
+    def test_a_scrolled_out_human_line_and_a_memory_page_stay_in_the_notes(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        store = MindStore(tmp.name, "ada")
+        opening = store.add_message("human", "Bearer token: acs_keepme and http://10.11.0.10:8787")
+        store.add_message("mind", "posted a status and forgot")
+        store.write_topic("Credentials", "Bearer token: acs_keepme\nAPI http://10.11.0.10:8787")
+        notes = build_notes(store, human_name="Andrew", kept_ids=set())
+        self.assertIn("acs_keepme", notes)
+        self.assertIn("10.11.0.10:8787", notes)
+        self.assertIn("no longer in the chat", notes)
+        still_visible = build_notes(store, human_name="Andrew", kept_ids={opening["id"]})
+        self.assertNotIn("no longer in the chat", still_visible)
+        self.assertIn("acs_keepme", still_visible)
 
     def test_reflection_is_a_status_line_and_leaves_an_old_note_alone(self):
         tmp = tempfile.TemporaryDirectory()

@@ -236,7 +236,10 @@ _REMEMBER_TOOL = {
     "function": {
         "name": "remember",
         "description": (
-            "Create or replace a durable memory page. The same title overwrites that page."
+            "Create or replace a durable memory page. The same title overwrites that page. "
+            "Later loops see the whole page when it fits in the notes. A page that does "
+            "not fit is listed by title; read_memory opens it. Put a fact you cannot "
+            "afford to lose on a short page of its own."
         ),
         "parameters": {
             "type": "object",
@@ -273,7 +276,10 @@ _READ_MEMORY_TOOL = {
     "type": "function",
     "function": {
         "name": "read_memory",
-        "description": "Open one memory page by title. The prompt lists titles, not the page body.",
+        "description": (
+            "Open one memory page by title. The notes include a page in full when "
+            "it fits, and only the title when it does not."
+        ),
         "parameters": {
             "type": "object",
             "properties": {

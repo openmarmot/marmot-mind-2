@@ -9,7 +9,7 @@ import app as app_module
 from app import create_app
 from clock import zone_label, zone_name
 from attachments import store_upload
-from storage import MindStore
+from storage import MindStore, _parse_topic
 
 
 def _png_bytes() -> bytes:
@@ -183,7 +183,31 @@ class StoreTests(unittest.TestCase):
         written = self.store.write_topic("Gate", "Code is 4412.")
         self.assertEqual(written["slug"], "gate")
         self.assertIn("4412", self.store.read_topic("Gate")["body"])
-        self.assertIn("Gate", self.store.get_memory_index())
+        self.assertIn("Gate", self.store.memory_prompt())
+        self.assertIn("4412", self.store.memory_prompt())
+
+    def test_memory_prompt_keeps_a_short_page_and_does_not_cut_it(self):
+        token = "acs_" + ("ab" * 30)
+        self.store.write_topic(
+            "Credentials",
+            "API base URL: http://10.11.0.10:8787\nBearer token: " + token,
+        )
+        self.store.write_topic("Dump", "x" * 30_000)
+        text = self.store.memory_prompt()
+        self.assertIn(token, text)
+        self.assertIn("http://10.11.0.10:8787", text)
+        self.assertNotIn("x" * 200, text)
+        self.assertIn("Dump", text)
+        self.assertNotIn(token[:40] + "…", text)
+
+    def test_summary_skips_a_second_heading(self):
+        title, summary = _parse_topic(
+            "# mars-authority-state\n# A subtitle the drawer should skip\n"
+            "Corp token acs_abc kept on the first real line.\n",
+            "mars-authority-state",
+        )
+        self.assertEqual(title, "mars-authority-state")
+        self.assertIn("acs_abc", summary)
 
 
 class ApiTests(unittest.TestCase):

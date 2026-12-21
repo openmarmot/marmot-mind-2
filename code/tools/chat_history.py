@@ -10,7 +10,9 @@ _READ_CHAT_TOOL = {
         "name": "read_chat",
         "description": (
             "Read earlier messages in this chat. "
-            "before_id pages older than that id. Each message is timestamped."
+            "before_id pages older than that id. Each message is timestamped. "
+            "The latest page also includes the oldest human message when that "
+            "message is no longer on the page."
         ),
         "parameters": {
             "type": "object",
@@ -85,7 +87,19 @@ def execute_read_chat(ctx, before_id=None, limit=None) -> str:
     except (TypeError, ValueError):
         return json.dumps({"status": "error", "message": "before_id must be an integer"})
     messages = store.messages_before(before, _limit(limit, 40, 80))
-    return _format(messages, _human_name(ctx))
+    name = _human_name(ctx)
+    if before is None:
+        anchor = store.oldest_message("human")
+        if anchor and not any(int(m["id"]) == int(anchor["id"]) for m in messages):
+            opening = _format([anchor], name)
+            page = _format(messages, name)
+            return (
+                "Opening message from the human. It is older than this page:\n\n"
+                + opening
+                + "\n\nLatest page:\n\n"
+                + page
+            )
+    return _format(messages, name)
 
 
 def execute_search_chat(ctx, query: str, limit=None) -> str:

@@ -309,6 +309,32 @@ class ContextBudgetTests(unittest.TestCase):
         # Oldest chat message should have been summarized rather than pinned verbatim.
         self.assertFalse(any("x" * 500 in str(m.get("content", "")) for m in fitted))
 
+    def test_drops_an_old_tool_round_before_the_opening_message(self):
+        assignment = "KEEP_THIS_ASSIGNMENT " + ("token " * 80)
+        messages = [
+            {"role": "system", "content": "System rules."},
+            {"role": "user", "content": assignment},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [{
+                    "id": "c1",
+                    "type": "function",
+                    "function": {"name": "run_terminal", "arguments": "{}"},
+                }],
+            },
+            {"role": "tool", "tool_call_id": "c1", "content": "Z" * 4000},
+            {"role": "user", "content": "NEWEST_QUESTION"},
+        ]
+        # Big enough that the opening message and the newest line fit, and
+        # small enough that the briefing does not, even after it is shortened.
+        fitted, notes = fit_messages(messages, max_context=700)
+        blob = "\n".join(str(m.get("content", "")) for m in fitted)
+        self.assertIn("KEEP_THIS_ASSIGNMENT", blob)
+        self.assertIn("token " * 40, blob)
+        self.assertIn("NEWEST_QUESTION", blob)
+        self.assertTrue(any("tool" in note for note in notes))
+
     def test_never_orphans_tool_message_even_with_missing_call_id(self):
         messages = [
             {"role": "system", "content": "System rules."},
@@ -558,6 +584,8 @@ class ToolSafetyAndPaginationTests(unittest.TestCase):
         page1 = execute_read_chat(ctx, limit=2)
         self.assertIn(f"#{ids[3]} ", page1)
         self.assertIn(f"#{ids[4]} ", page1)
+        self.assertIn(f"#{ids[0]} ", page1)
+        self.assertIn("Opening message", page1)
 
         page2 = execute_read_chat(ctx, before_id=ids[3], limit=2)
         self.assertIn(f"#{ids[1]} ", page2)

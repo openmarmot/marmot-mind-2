@@ -32,6 +32,7 @@ from transcript import (
     arriving_human_messages,
     build_llm_messages,
     choose_transcript,
+    kept_human_note,
     runtime_wake_line,
 )
 
@@ -117,10 +118,12 @@ def _state_text(value) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
-def build_notes(store, *, human_name: str) -> str:
+def build_notes(store, *, human_name: str, kept_ids=None, through_id=None) -> str:
     """Standing notes. These stay at the front of the prompt so the prefix cache can hold.
 
     Anything that changes on a tick belongs in build_status, after the chat.
+    Human messages that have left the transcript, and memory pages, sit ahead
+    of focus and goals. A last-resort clip cuts the end of this text first.
     """
     username = store.username
     parts = [
@@ -146,6 +149,27 @@ def build_notes(store, *, human_name: str) -> str:
     personality = personality_prompt_block(store.get_state("personality"))
     if personality:
         parts.append(personality)
+    kept = {int(i) for i in (kept_ids or set())}
+    # through_id is the newest message that existed when this tick started.
+    # A human line written after that is for a later turn, not a lost one.
+    ceiling = None if through_id is None else int(through_id)
+    outside = []
+    for msg in store.messages_from("human"):
+        mid = int(msg["id"])
+        if mid in kept:
+            continue
+        if ceiling is not None and mid > ceiling:
+            continue
+        outside.append(msg)
+    human_note = kept_human_note(outside, human_name)
+    if human_note:
+        parts.append(
+            "What the human has told you that is no longer in the chat below:\n"
+            + human_note
+        )
+    memory = store.memory_prompt()
+    if memory:
+        parts.append("Durable memory:\n" + memory)
     focus = _state_text(store.get_state("focus"))
     goals = _state_text(store.get_state("goals"))
     next_steps = _state_text(store.get_state("next_steps"))
@@ -155,9 +179,6 @@ def build_notes(store, *, human_name: str) -> str:
         parts.append(f"Goals:\n{goals}")
     if next_steps:
         parts.append(f"Next steps:\n{next_steps}")
-    memory = store.get_memory_index()
-    if memory:
-        parts.append("Durable memory:\n" + memory)
     return "\n".join(parts)
 
 
@@ -195,7 +216,11 @@ def build_status(
             label = f"[{when}] " if when else ""
             parts.append(f"  • {label}{o.get('note', '')}")
     if earlier:
-        parts.append("Earlier messages exist beyond this prompt. read_chat pages them.")
+        parts.append(
+            "Earlier messages exist beyond this prompt. "
+            "Human messages that scrolled out are in the notes above. "
+            "read_chat pages the rest."
+        )
     if unseen_omitted > 0:
         parts.append(
             f"{unseen_omitted} older new message(s) did not fit in this prompt. read_chat can page them."
@@ -412,7 +437,12 @@ def _run_think_loop(store, system_prompt: str, *, human_name: str, session_secon
 
     anchor_reflection(store)
     reflect = reflection_due(store.get_state("last_reflection_at"))
-    notes = build_notes(store, human_name=human_name)
+    notes = build_notes(
+        store,
+        human_name=human_name,
+        kept_ids={int(m["id"]) for m in transcript},
+        through_id=start_latest,
+    )
     status = build_status(
         store,
         session_seconds=session_seconds,

@@ -371,19 +371,59 @@ class MindStore:
         with self._lock:
             return self._list_topics_unlocked()
 
-    def get_memory_index(self) -> str:
+    def messages_from(self, author: str) -> list[dict]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM messages WHERE author = ? ORDER BY id ASC",
+                (author,),
+            ).fetchall()
+            return self._hydrate(conn, rows)
+
+    def oldest_message(self, author: str) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM messages WHERE author = ? ORDER BY id ASC LIMIT 1",
+                (author,),
+            ).fetchone()
+            if not row:
+                return None
+            return self._hydrate(conn, [row])[0]
+
+    def memory_prompt(self) -> str:
+        """Whole pages for the think loop.
+
+        Smallest pages go in first, so a short credential page is not pushed
+        out by a long status dump. A page is included whole or not at all.
+        A cut first line was being copied as if it were the token.
+        """
         topics = self.list_topics()
         if not topics:
             return ""
-        lines = ["Topics:"]
-        for t in topics:
-            summary = t["summary"]
-            line = f"- **{t['title']}**"
-            if summary:
-                line += f" — {summary}"
-            lines.append(line)
-        lines.append("Titles only. read_memory opens a page. remember with the same title replaces it.")
-        return "\n".join(lines)
+        selected = []
+        omitted = []
+        used = 0
+        for topic in sorted(topics, key=lambda t: (len(t["body"]), t["title"].lower())):
+            body = _page_body(topic["body"], topic["title"])
+            block = f"### {topic['title']}\n{body}" if body else f"### {topic['title']}"
+            extra = len(block) + (2 if selected else 0)
+            if used + extra <= _MEMORY_PROMPT_CHARS:
+                selected.append((topic["title"], block))
+                used += extra
+            else:
+                omitted.append(topic["title"])
+        selected.sort(key=lambda item: item[0].lower())
+        lines = [
+            "Pages are the whole text. remember with the same title replaces a page. "
+            "forget deletes one."
+        ]
+        if selected:
+            lines.append("\n\n".join(block for _, block in selected))
+        if omitted:
+            lines.append(
+                "These pages did not fit. read_memory opens one:\n"
+                + "\n".join(f"- {title}" for title in sorted(omitted, key=str.lower))
+            )
+        return "\n\n".join(lines)
 
     def _topic_from_slug(self, slug: str) -> dict | None:
         path = os.path.join(self.topics_dir, slug + ".md")
@@ -862,6 +902,24 @@ def _topic_file_text(title: str, body: str) -> str:
     return heading + "\n"
 
 
+# Whole pages in the think-loop notes, until this many characters. A page
+# that does not fit is named and left closed. 24k is a handful of status
+# dumps, and it leaves a 260k window for the chat.
+_MEMORY_PROMPT_CHARS = 24_000
+
+
+def _page_body(text: str, title: str) -> str:
+    """Page text without a repeated top heading."""
+    lines = (text or "").splitlines()
+    if lines and lines[0].startswith("# "):
+        heading = lines[0][2:].strip()
+        if heading.lower() == (title or "").strip().lower():
+            lines = lines[1:]
+            while lines and not lines[0].strip():
+                lines = lines[1:]
+    return "\n".join(lines).strip()
+
+
 def _parse_topic(text: str, slug: str) -> tuple[str, str]:
     lines = (text or "").splitlines()
     title = slug.replace("-", " ")
@@ -869,13 +927,14 @@ def _parse_topic(text: str, slug: str) -> tuple[str, str]:
     if lines and lines[0].startswith("# "):
         title = lines[0][2:].strip() or title
         i = 1
-    while i < len(lines) and not lines[i].strip():
-        i += 1
     summary = ""
-    if i < len(lines):
-        summary = lines[i].strip()
-        if summary.startswith("#"):
-            summary = ""
+    while i < len(lines):
+        line = lines[i].strip()
+        i += 1
+        if not line or line.startswith("#"):
+            continue
+        summary = line
+        break
     if len(summary) > 160:
         summary = summary[:157].rstrip() + "…"
     return title, summary

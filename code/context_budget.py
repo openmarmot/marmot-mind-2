@@ -2,8 +2,8 @@
 
 Token counts are a conservative estimate (no model tokenizer). Images count as
 vision tokens, not as the length of their base64. When the prompt is over the
-window, older tool results are shortened and older chat is dropped so a reply
-still fits.
+window, older tool results are shortened and old tool rounds are dropped
+before chat, so a reply still fits and an early instruction outlasts a briefing.
 """
 
 import json
@@ -143,6 +143,18 @@ def _strip_images(msg: dict) -> bool:
     return True
 
 
+def _oldest_tool_group(groups: list) -> int | None:
+    """Index of the oldest tool round that is not the latest round."""
+    last = len(groups) - 1
+    for i, group in enumerate(groups):
+        if i >= last:
+            break
+        head = group[0] if group else {}
+        if head.get("role") == "assistant" and head.get("tool_calls"):
+            return i
+    return None
+
+
 def _groups(messages: list) -> tuple[list, list]:
     """Split leading system prompt from conversation and tool-call rounds."""
     head_end = 0
@@ -272,13 +284,26 @@ def fit_messages(messages: list, max_context: int, tools=None) -> tuple[list, li
     if not over():
         return messages, _dedupe(notes)
 
-    # Drop whole older rounds into one summary, stopping as soon as it fits.
-    dropped = []
+    # Drop old tool rounds before chat. The tool output already did its work.
+    # An early human message is the thing a later loop still needs.
+    dropped_tools = []
     while len(groups) > 1 and over():
-        dropped.append(_summarize_group(groups.pop(0)))
-        messages = _assemble(head, groups, "\n".join(dropped))
-    if dropped:
-        notes.append(f"summarized {len(dropped)} earlier tool rounds")
+        idx = _oldest_tool_group(groups)
+        if idx is None:
+            break
+        dropped_tools.append(_summarize_group(groups.pop(idx)))
+        messages = _assemble(head, groups, "\n".join(dropped_tools))
+    if dropped_tools:
+        notes.append(f"summarized {len(dropped_tools)} earlier tool rounds")
+    if not over():
+        return messages, _dedupe(notes)
+
+    dropped_chat = []
+    while len(groups) > 1 and over():
+        dropped_chat.append(_summarize_group(groups.pop(0)))
+        messages = _assemble(head, groups, "\n".join(dropped_tools + dropped_chat))
+    if dropped_chat:
+        notes.append(f"summarized {len(dropped_chat)} earlier chat messages")
     if not over():
         return messages, _dedupe(notes)
 

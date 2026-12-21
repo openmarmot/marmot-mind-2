@@ -11,6 +11,7 @@ from transcript import (
     arriving_human_messages,
     build_llm_messages,
     choose_transcript,
+    kept_human_note,
     place_unseen_last,
     render_for_model,
     runtime_wake_line,
@@ -28,6 +29,19 @@ def _msg(mid, author, text, created_at="2026-10-18T18:00:00+00:00", attachments=
 
 
 class TranscriptTests(unittest.TestCase):
+    def test_kept_human_note_keeps_the_oldest_and_does_not_cut(self):
+        messages = [
+            _msg(1, "human", "TOKEN_START " + ("k" * 80)),
+            _msg(2, "human", "middle " + ("m" * 2000)),
+            _msg(3, "human", "LATEST_FIX ip 10.11.0.10"),
+        ]
+        note = kept_human_note(messages, "Andrew", budget=700)
+        self.assertIn("TOKEN_START", note)
+        self.assertIn("k" * 80, note)
+        self.assertIn("LATEST_FIX", note)
+        self.assertNotIn("middle", note)
+        self.assertIn("did not fit", note)
+
     def test_choose_keeps_unseen_ahead_of_old_chatter(self):
         recent = [_msg(i, "mind", f"m{i}") for i in range(1, 60)]
         unseen = [_msg(2, "human", "early")]
