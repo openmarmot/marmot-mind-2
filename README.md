@@ -14,8 +14,8 @@ Open **http://127.0.0.1:5050/**
 
 - The left pane is your minds. Create one with **+**.
 - The main pane is that mind’s chat. The composer takes text, images, and other files (attach, paste, or drop).
-- **Settings** (the gear in the chat header) is that mind’s model endpoint, context window, search key, uptime, and what it has been doing.
-- The gear at the bottom sets your name and the defaults copied onto a new mind.
+- **Settings** (the gear in the chat header) is that mind’s LLM mode, endpoint, context window, search key, uptime, and what it has been doing.
+- The gear at the bottom sets your name and the system-wide auto LLM settings (endpoint, model, context window) that Auto minds use live. A new mind starts on Auto.
 
 A mind does not think until it has an endpoint and a model and the loop is started. **Start** is in the header when the loop is off, and in settings.
 
@@ -41,6 +41,8 @@ One loop per mind:
 4. `plan_next_wake` sets the next think (`delay_seconds`, or `at` in local time, from about 20 seconds up to a day). If it does not call that, the loop waits 5 minutes. A new message from you wakes it sooner.
 5. On a scheduled wake with nothing new from you, the runtime adds one `[runtime]` line. That line is the clock, not a person. The mind can use tools and stay quiet.
 6. Private notes (focus, goals, next steps, observations, memory pages) come back on the next loop. `run_terminal` is bash in that mind’s container, working directory `/workspace`.
+
+Auto vs manual. A mind on **Auto** reads the system-wide endpoint, model, and context window from the bottom gear settings on every loop, so one edit reaches all auto minds at once. **Manual** keeps the mind’s own copy; switching back restores it. The Brave search key is always per-mind.
 
 State for each mind lives in `data/minds/{name}/` (the chat is in that mind’s `mind.db`). Defaults live in `data/settings.json`. Both are created on first run. Nothing is imported from marmot-mind.
 

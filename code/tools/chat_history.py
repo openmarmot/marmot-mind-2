@@ -69,12 +69,8 @@ def _format(messages: list, human_name: str) -> str:
 
 
 def _human_name(ctx) -> str:
-    store = getattr(ctx, "store", None)
-    if store is None:
-        return "Human"
-    name = store.get_state("_human_name")
     # The display name is passed in on the context when the loop starts.
-    name = getattr(ctx, "human_name", None) or name
+    name = getattr(ctx, "human_name", None) if ctx else None
     return (name or "Human").strip() or "Human"
 
 

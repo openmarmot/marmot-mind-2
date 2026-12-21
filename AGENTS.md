@@ -15,7 +15,7 @@ Minds still run on their own. `plan_next_wake` schedules the next tick. A human 
 | Path | What |
 |------|------|
 | `code/app.py` | Flask app: UI, settings, per-mind chat API |
-| `code/minds.py` | Loop threads, wake on a human message, uptime |
+| `code/minds.py` | Loop threads, wake on a human message, uptime, auto/manual LLM resolution |
 | `code/agent.py` | One think-loop tick |
 | `code/transcript.py` | Timestamped transcript and the runtime wake line |
 | `code/storage.py` | Per-mind SQLite, chat, uploads, memory pages |
@@ -53,6 +53,7 @@ Port: `MARMOT_PORT` or `--port` (default **5050**). Data dir: `data/` (override 
 - **The reply** includes text written beside a tool call. That text is posted when the tool call arrives. The final assistant message with no tool calls is posted too. Empty text sends nothing, unless `attach_file` queued a file for that final message. A final message that only repeats the tool-call text is skipped.
 - **Tool errors and chat paging.** `execute_tool` returns JSON error strings on malformed JSON arguments or executor exceptions instead of raising, and `_apply_side_effects` is skipped on error so bad tool calls never wipe mind state or abort a tick. `read_chat` / `search_chat` prefix each message with `#<id>` so the mind can paginate with `before_id`.
 - **`last_seen_message_id`** advances only after every model call in the tick succeeded. It covers messages that existed at the start, plus human messages appended before a later call. A human message that arrives while a call is in flight is inserted before the next call, with a `[runtime]` line telling the mind to keep its current work and answer before the loop ends. A message that arrives during the last call waits for the immediate follow-up tick. That leftover line is placed after the reply this tick already posted, so the follow-up still ends on it. A failed call does not advance `last_seen`.
+- **LLM mode.** Each mind is `auto` or `manual` (config `llm_mode`). Auto reads `llm_base_url`, `llm_model`, and `max_context` from `data/settings.json` live on every tick, so one edit reaches all auto minds; manual reads its own `mind.db` config. New minds start on auto; an unset mode means manual. The Brave key is always per-mind. Snapshots expose `config.llm_mode` and `config.effective_llm`; `llm_ready` checks the effective values. In auto, the config API ignores LLM field edits and the UI disables those inputs, showing the effective values.
 - **Missing `plan_next_wake`** waits 5 minutes. A failed tick with an unread human message retries in about 30 seconds. Delays are clamped to about 20 seconds through 24 hours.
 - **Uptime** accumulates while the loop thread is running, including sleep between wakes. It is flushed at the end of each tick and on stop. The header shows the current run. Settings shows the total.
 - **Memory** is markdown pages under `data/minds/{name}/memory/topics/`. `remember` / `read_memory` / `forget`. `MEMORY.md` is generated.

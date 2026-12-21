@@ -272,8 +272,7 @@ def _ensure_wake_plan(store, planned: bool, llm_ok: bool) -> None:
     log(f"🧠 no plan_next_wake — defaulting to {secs}s ({why})")
 
 
-def _configured_context(store) -> int:
-    raw = store.get_config("max_context")
+def _coerce_max_context(raw) -> int:
     try:
         n = int(raw)
     except (TypeError, ValueError):
@@ -351,7 +350,7 @@ def _extract_llm_message(data) -> tuple[dict | None, str | None]:
     return msg, None
 
 
-def run_think_loop(store, system_prompt: str, *, human_name: str, session_seconds: float, total_uptime: float) -> str:
+def run_think_loop(store, system_prompt: str, *, human_name: str, session_seconds: float, total_uptime: float, llm: dict | None = None) -> str:
     token = set_log_name(store.username)
     try:
         return _run_think_loop(
@@ -359,14 +358,21 @@ def run_think_loop(store, system_prompt: str, *, human_name: str, session_second
             human_name=human_name,
             session_seconds=session_seconds,
             total_uptime=total_uptime,
+            llm=llm,
         )
     finally:
         reset_log_name(token)
 
 
-def _run_think_loop(store, system_prompt: str, *, human_name: str, session_seconds: float, total_uptime: float) -> str:
-    llm_base = (store.get_config("llm_base_url") or "").rstrip("/")
-    llm_model = store.get_config("llm_model") or ""
+def _run_think_loop(store, system_prompt: str, *, human_name: str, session_seconds: float, total_uptime: float, llm: dict | None = None) -> str:
+    if llm is None:
+        llm_base = (store.get_config("llm_base_url") or "").rstrip("/")
+        llm_model = store.get_config("llm_model") or ""
+        max_context = _coerce_max_context(store.get_config("max_context"))
+    else:
+        llm_base = (llm.get("llm_base_url") or "").rstrip("/")
+        llm_model = llm.get("llm_model") or ""
+        max_context = _coerce_max_context(llm.get("max_context"))
     if not llm_base or not llm_model:
         return "error: llm_base_url / llm_model not configured"
 
@@ -428,7 +434,6 @@ def _run_think_loop(store, system_prompt: str, *, human_name: str, session_secon
     ctx.mind_name = store.username
     ctx.sandbox = configured_sandbox()
     tools = get_tools(web_search_enabled=bool(brave_key))
-    max_context = _configured_context(store)
 
     turn = 0
     llm_ok = False
