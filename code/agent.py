@@ -486,6 +486,12 @@ def _run_think_loop(store, system_prompt: str, *, human_name: str, session_secon
     ctx.human_name = human_name
     ctx.mind_name = store.username
     ctx.sandbox = configured_sandbox()
+    ctx.llm = {
+        "llm_base_url": llm_base,
+        "llm_model": llm_model,
+        "max_context": max_context or None,
+    }
+    ctx.llm_resolver = llm_resolver
     tools = get_tools(web_search_enabled=bool(brave_key))
 
     turn = 0
@@ -524,6 +530,11 @@ def _run_think_loop(store, system_prompt: str, *, human_name: str, session_secon
                 llm_ok = False
                 fail_detail = "no healthy auto provider"
                 break
+            ctx.llm = {
+                "llm_base_url": llm_base,
+                "llm_model": llm_model,
+                "max_context": max_context or None,
+            }
         if max_context:
             messages, budget_notes = fit_messages(messages, max_context, tools=tools)
             for note in budget_notes:
@@ -578,6 +589,8 @@ def _run_think_loop(store, system_prompt: str, *, human_name: str, session_secon
                     log(f"  🔧 look_at_image: {_str_arg(safe_args, 'source')[:120]}")
                 elif name == "attach_file":
                     log(f"  🔧 attach_file: {_str_arg(safe_args, 'source')[:120]}")
+                elif name == "ask_llm":
+                    log(f"  🔧 ask_llm: {_str_arg(safe_args, 'prompt')[:80]}")
                 elif name == "search_chat":
                     log(f"  🔧 search_chat: {_str_arg(safe_args, 'query')[:80]}")
                 else:
