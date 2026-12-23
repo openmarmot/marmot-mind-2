@@ -150,6 +150,7 @@ class CommandShapeTests(unittest.TestCase):
         self.assertIn("1g", argv)
         self.assertIn("--pids-limit", argv)
         self.assertIn("512", argv)
+        self.assertIn("--init", argv)
         self.assertEqual(argv[-3:], ["marmot-mind:sandbox", "sleep", "infinity"])
 
     def test_network_hook_is_off_unless_configured(self):

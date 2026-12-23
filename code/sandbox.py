@@ -12,6 +12,11 @@ installed with dnf or pip stay in its writable layer.
 The container is left running between wakes. A tool starts it if it is stopped.
 It runs as root so the mind can install packages.
 
+Create passes --init. The runtime init is PID 1 and reaps exited execs.
+sleep infinity only keeps the container alive. Without an init, each
+exited exec stays a zombie under sleep until the pids limit is full
+and every fork fails.
+
 Set MARMOT_SANDBOX=off to run those tools on the host instead. That is for
 local development. The default is on.
 """
@@ -430,6 +435,9 @@ class Sandbox:
         argv = [
             self.config.runtime, "create",
             "--name", name,
+            # PID 1 must reap. sleep never calls wait, so every exec
+            # would stay a zombie until --pids-limit rejects forks.
+            "--init",
             "--cpus", self.config.cpus,
             "--memory", self.config.memory,
             "--pids-limit", str(self.config.pids),

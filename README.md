@@ -64,6 +64,8 @@ To pick up a newer Fedora base:
 
 The container runs as root so a mind can `dnf install -y` and `pip install` (PEP 668 is turned off). Packages land in the container’s writable layer and survive later tool calls and app restarts.
 
+Create passes `--init`. The runtime init is PID 1 and reaps each exited tool process. `sleep infinity` only keeps the container running. A container created without `--init` leaves those processes as zombies under `sleep` until `--pids-limit` is full and every fork fails. `--init` is applied when the container is created.
+
 Only `data/minds/<name>/workspace` is mounted, at `/workspace`. Chat uploads are stored in that folder at `workspace/uploads/` (`/workspace/uploads` in the container). The mind can read and change them with `run_terminal`, and the chat page reads the same files. `mind.db`, memory pages, and other minds are not visible inside. The container is created when the mind is created, started on the first tool that needs it if it is stopped, and left running between wakes. Deleting the mind runs `rm -f` on its container. If the container was removed outside the app, the next tool creates it again.
 
 An existing mind that still has `data/minds/<name>/uploads/` is moved into `workspace/uploads/` the next time that mind is opened. Attachment rows in `mind.db` are updated to the new host path. Other text in that database that named the old directory is updated to `/workspace/uploads/<file>`. Doing this again changes nothing.

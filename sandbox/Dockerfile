@@ -41,4 +41,6 @@ RUN dnf install -y --setopt=install_weak_deps=False \
 ENV PIP_ROOT_USER_ACTION=ignore
 
 WORKDIR /workspace
+# Create passes --init, so this sleep is a child of the runtime init.
+# The init reaps exited tool processes. sleep only holds the container open.
 CMD ["sleep", "infinity"]

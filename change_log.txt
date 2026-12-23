@@ -1,4 +1,8 @@
 -----------------------
+december 22 2026
+- mind containers are created with --init. pid 1 is the runtime init and reaps exited tool processes. sleep infinity only keeps the container running. without an init, each docker exec stayed a zombie under sleep, and the watchdog container filled its 512 task cap until every fork failed
+
+-----------------------
 december 21 2026
 - a structured tool call named run_terminal.run is the run_terminal tool, same as the markup. markup that names a different call still runs when the message already has a tool call. an exact duplicate does not run twice. an atem parameter is decoded as a number only, so a command of true, null, or a JSON object stays that text
 - every <atem:function_calls> block is removed from the reply. a known tool still runs, including when the name has a suffix such as run_terminal.run. an unknown name is sent back to the model as an error and is not posted. a block with no invoke is an error too
