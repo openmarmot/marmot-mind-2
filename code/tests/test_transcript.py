@@ -187,6 +187,7 @@ class TranscriptTests(unittest.TestCase):
         names = [tool["function"]["name"] for tool in get_tools(True)]
         self.assertIn("plan_next_wake", names)
         self.assertIn("attach_file", names)
+        self.assertIn("ask_llm", names)
         self.assertIn("read_chat", names)
         self.assertNotIn("post_message", names)
         self.assertNotIn("read_messages", names)

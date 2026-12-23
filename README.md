@@ -37,7 +37,7 @@ One loop per mind:
 
 1. The prompt is a normal transcript. Your messages are user turns, timestamped in this computer’s local timezone. The mind’s earlier replies are assistant turns.
 2. Text the mind writes is delivered into the chat, including text written beside a tool call (posted immediately when the tool call arrives). The final assistant message with no tool call is delivered too, unless it only repeats that tool-call text. An empty final message sends nothing, unless `attach_file` queued a file for it.
-3. `attach_file` adds an image or file to that final reply. `look_at_image` shows the mind a picture. `read_chat` and `search_chat` prefix each message with `#<id>` so the mind can page earlier messages with `before_id`.
+3. `attach_file` adds an image or file to that final reply. `look_at_image` shows the mind a picture. `read_chat` and `search_chat` prefix each message with `#<id>` so the mind can page earlier messages with `before_id`. `ask_llm` is a one-shot completion for summarizing or rewriting text, including files in `/workspace`, without putting that raw input in the main chat.
 4. `plan_next_wake` sets the next think (`delay_seconds`, or `at` in local time, from about 20 seconds up to a day). If it does not call that, the loop waits 5 minutes. A new message from you wakes it sooner.
 5. On a scheduled wake with nothing new from you, the runtime adds one `[runtime]` line. That line is the clock, not a person. The mind can use tools and stay quiet.
 6. Private notes (focus, goals, next steps, observations, memory pages) come back on the next loop. `run_terminal` is bash in that mind’s container, working directory `/workspace`.
@@ -50,7 +50,7 @@ Uptime is the time the loop has actually been running, including the wait betwee
 
 ## Sandbox
 
-Host-touching tools (`run_terminal`, and the file and URL reads inside `look_at_image`, `attach_file`, and `web_search`) run in a container, one per mind. The think loop, the LLM calls, Flask, and each mind’s `mind.db` stay on the host.
+Host-touching tools (`run_terminal`, the file reads inside `ask_llm`, and the file and URL reads inside `look_at_image`, `attach_file`, and `web_search`) run in a container, one per mind. The think loop, the LLM calls, Flask, and each mind’s `mind.db` stay on the host.
 
 `./start.sh` checks that the container runtime is installed and the daemon is reachable, then builds `marmot-mind:sandbox` from `sandbox/Dockerfile` (`FROM fedora:latest`) when that image is not already local. A later start does not rebuild it.
 

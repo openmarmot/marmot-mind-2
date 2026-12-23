@@ -6,6 +6,7 @@ from .run_terminal import _RUN_TERMINAL_TOOL, execute_run_terminal
 from .web_search import _WEB_SEARCH_TOOL, execute_web_search
 from .look_at_image import _LOOK_AT_IMAGE_TOOL, execute_look_at_image
 from .attach_file import _ATTACH_FILE_TOOL, execute_attach_file
+from .ask_llm import _ASK_LLM_TOOL, execute_ask_llm
 from .chat_history import (
     _READ_CHAT_TOOL,
     _SEARCH_CHAT_TOOL,
@@ -40,6 +41,7 @@ BASE_TOOLS = [
     _READ_CHAT_TOOL,
     _SEARCH_CHAT_TOOL,
     _RUN_TERMINAL_TOOL,
+    _ASK_LLM_TOOL,
     _PLAN_WAKE_TOOL,
     _SET_FOCUS_TOOL,
     _LOG_OBSERVATION_TOOL,
@@ -55,6 +57,7 @@ WEB_SEARCH_TOOL = _WEB_SEARCH_TOOL
 _TOOL_EXECUTORS: Dict[str, Callable] = {
     "attach_file": lambda ctx, args: execute_attach_file(ctx, args.get("source", "")),
     "run_terminal": lambda ctx, args: execute_run_terminal(ctx, args.get("command", "")),
+    "ask_llm": lambda ctx, args: execute_ask_llm(ctx, args),
     "look_at_image": lambda ctx, args: execute_look_at_image(
         ctx, args.get("source", ""), args.get("focus", "")
     ),
