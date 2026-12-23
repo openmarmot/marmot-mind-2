@@ -389,6 +389,7 @@
   }
   .btn.danger { background: transparent; color: var(--danger); border: 1px solid #5a3030; }
   .btn.small { padding: 6px 12px; font-size: 13px; }
+  .btn:disabled { opacity: .72; }
 
   .drawer {
     position: absolute; top: 0; right: 0; bottom: 0;
@@ -431,6 +432,22 @@
   .provider-toolbar h4 {
     margin: 0; font-size: 13px; color: var(--text); font-weight: 650;
   }
+  #d-health-refresh { min-width: 7.8em; }
+  .health-status {
+    min-height: 1.2em; margin: -6px 0 0;
+    color: var(--faint); font-size: 12px; font-weight: 600;
+    border-radius: 8px; padding: 4px 6px;
+  }
+  .health-status.checking { color: var(--accent); }
+  .health-status.ok { color: var(--ok); }
+  .health-status.error { color: var(--danger); }
+  .health-status.pulse, .health-badge.pulse {
+    animation: health-pulse .75s ease-out;
+  }
+  @keyframes health-pulse {
+    0% { box-shadow: 0 0 0 0 rgba(142, 176, 255, .55); background: rgba(142, 176, 255, .2); }
+    100% { box-shadow: 0 0 0 10px rgba(142, 176, 255, 0); background: transparent; }
+  }
   .provider-list { display: flex; flex-direction: column; gap: 12px; }
   .provider-card {
     background: #141418; border: 1px solid var(--line); border-radius: 12px;
@@ -443,15 +460,24 @@
     font-size: 12px; font-weight: 700; color: var(--accent);
     letter-spacing: .04em;
   }
+  .provider-health {
+    display: flex; align-items: center; justify-content: flex-end; gap: 8px;
+    min-width: 0; max-width: 72%;
+  }
   .health-badge {
     font-size: 11px; font-weight: 700; letter-spacing: .03em;
     text-transform: uppercase; border-radius: 999px; padding: 3px 8px;
-    border: 1px solid var(--line); color: var(--muted);
+    border: 1px solid var(--line); color: var(--muted); flex: none;
   }
   .health-badge.healthy { color: var(--ok); border-color: #2a6a4e; }
   .health-badge.unhealthy { color: var(--danger); border-color: #6e4040; }
   .health-badge.warming { color: #e0b15a; border-color: #6a5428; }
   .health-badge.unchecked { color: var(--faint); }
+  .health-badge.checking { color: var(--accent); border-color: #3d5a99; }
+  .health-detail {
+    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    color: var(--faint); font-size: 11px; font-weight: 550;
+  }
   .provider-actions { display: flex; gap: 6px; flex-wrap: wrap; }
   .mode-opts { display: flex; gap: 16px; flex-wrap: wrap; font-weight: 450; color: var(--text); }
   .mode-opts label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
@@ -697,6 +723,7 @@
             <h4>Providers</h4>
             <button class="btn ghost small" id="d-health-refresh" type="button">Check Health</button>
           </div>
+          <p class="health-status" id="d-health-status" role="status" aria-live="polite"></p>
           <div class="provider-list" id="d-providers"></div>
           <button class="btn ghost small" id="d-add-provider" type="button">Add Provider</button>
         </div>
@@ -800,6 +827,9 @@ const SAVE_WAIT_MS = 450;
 const defaultsSaver = { timer: 0, seq: 0, inFlight: 0, dirty: false, braveClear: false };
 let providerHealth = [];
 let providerHealthBusy = false;
+let providerHealthQueued = false;
+let providerHealthChecking = false;
+const HEALTH_CHECK_MIN_MS = 450;
 const mindSaver = { timer: 0, seq: 0, inFlight: 0, dirty: false, braveClear: false, username: "", savedMode: "manual" };
 
 const $ = (id) => document.getElementById(id);
@@ -1540,14 +1570,79 @@ function healthForIndex(index) {
   return providerHealth.find((row) => row.index === index) || null;
 }
 
+function healthDetailText(row) {
+  const detail = String((row && row.detail) || "").trim();
+  if (!detail || detail.toLowerCase() === "ok") return "";
+  return detail;
+}
+
+function healthClock(date) {
+  const parts = new Intl.DateTimeFormat("en-GB", zoneOpts({
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+  })).formatToParts(date || new Date());
+  const get = (type) => (parts.find((part) => part.type === type) || {}).value || "00";
+  return get("hour") + ":" + get("minute") + ":" + get("second");
+}
+
+function healthSummary(rows) {
+  const list = rows || [];
+  if (!list.length) return "no providers configured";
+  const healthy = list.filter((row) => row && row.state === "healthy").length;
+  return healthy + "/" + list.length + " healthy";
+}
+
+function setHealthStatus(text, kind) {
+  const el = $("d-health-status");
+  if (!el) return;
+  el.textContent = text || "";
+  el.className = "health-status" + (kind ? " " + kind : "");
+}
+
+function pulseHealthFeedback() {
+  const status = $("d-health-status");
+  const nodes = [status, ...$("d-providers").querySelectorAll(".health-badge")].filter(Boolean);
+  nodes.forEach((el) => el.classList.remove("pulse"));
+  void (status && status.offsetWidth);
+  nodes.forEach((el) => el.classList.add("pulse"));
+}
+
+function setHealthButtonChecking(checking) {
+  const btn = $("d-health-refresh");
+  if (!btn) return;
+  btn.disabled = Boolean(checking);
+  btn.textContent = checking ? "Checking…" : "Check Health";
+}
+
 function healthBadgeHtml(index) {
+  if (providerHealthChecking) {
+    return `<span class="provider-health"><span class="health-badge checking" data-health-index="${index}">Checking…</span></span>`;
+  }
   const row = healthForIndex(index);
   const stateName = (row && row.state) || "unchecked";
   const label = stateName === "healthy" ? "healthy"
     : stateName === "unhealthy" ? "unhealthy"
     : stateName === "warming" ? "warming"
     : "unchecked";
-  return `<span class="health-badge ${escapeHtml(label)}" data-health-index="${index}">${escapeHtml(label)}</span>`;
+  const detail = healthDetailText(row);
+  const title = detail ? ` title="${escapeHtml(detail)}"` : "";
+  const note = detail ? `<span class="health-detail"${title}>${escapeHtml(detail)}</span>` : "";
+  return `<span class="provider-health"><span class="health-badge ${escapeHtml(label)}" data-health-index="${index}"${title}>${escapeHtml(label)}</span>${note}</span>`;
+}
+
+function paintProviderHealth() {
+  $("d-providers").querySelectorAll(".provider-card").forEach((card) => {
+    const head = card.querySelector(".provider-head");
+    if (!head) return;
+    const index = Number(card.dataset.index);
+    head.innerHTML = `<span class="provider-priority">#${index + 1}</span>` + healthBadgeHtml(index);
+  });
+}
+
+function showHealthChecking() {
+  providerHealthChecking = true;
+  setHealthButtonChecking(true);
+  setHealthStatus("Checking…", "checking");
+  paintProviderHealth();
 }
 
 function providerCardHtml(provider, index, total) {
@@ -1601,29 +1696,48 @@ function bindProviderInputs() {
   });
 }
 
-async function refreshProviderHealth() {
-  if (providerHealthBusy) return;
+async function refreshProviderHealth(opts) {
+  const fromClick = Boolean(opts && opts.fromClick);
+  if (providerHealthBusy) {
+    if (fromClick) {
+      providerHealthQueued = true;
+      showHealthChecking();
+    }
+    return;
+  }
   providerHealthBusy = true;
-  const btn = $("d-health-refresh");
-  if (btn) btn.disabled = true;
+  showHealthChecking();
+  const started = Date.now();
+  let error = null;
   try {
     const data = await api("/api/settings/providers/health");
     providerHealth = data.providers || [];
-    $("d-providers").querySelectorAll(".provider-card").forEach((card) => {
-      const index = Number(card.dataset.index);
-      const badge = card.querySelector(".health-badge");
-      if (!badge) return;
-      const row = healthForIndex(index);
-      const stateName = (row && row.state) || "unchecked";
-      badge.className = "health-badge " + stateName;
-      badge.textContent = stateName;
-    });
   } catch (err) {
-    toast(err.message || "Could not check provider health");
-  } finally {
-    providerHealthBusy = false;
-    if (btn) btn.disabled = false;
+    error = err;
   }
+  const wait = HEALTH_CHECK_MIN_MS - (Date.now() - started);
+  if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+  providerHealthChecking = false;
+  paintProviderHealth();
+  const stamp = healthClock(new Date());
+  if (error) {
+    const message = error.message || "Could not check provider health";
+    setHealthStatus("Checked " + stamp + " — " + message, "error");
+    toast(message);
+  } else {
+    const summary = healthSummary(providerHealth);
+    const kind = !providerHealth.length ? ""
+      : providerHealth.every((row) => row && row.state === "healthy") ? "ok"
+      : "error";
+    setHealthStatus("Checked " + stamp + " — " + summary, kind);
+  }
+  pulseHealthFeedback();
+  providerHealthBusy = false;
+  if (providerHealthQueued) {
+    providerHealthQueued = false;
+    return refreshProviderHealth({ fromClick: true });
+  }
+  setHealthButtonChecking(false);
 }
 
 function updateMindLlmCopy(m, mode) {
@@ -2378,7 +2492,8 @@ $("d-add-provider").addEventListener("click", () => {
   if (last) last.querySelector(".p-url").focus();
 });
 $("d-health-refresh").addEventListener("click", () => {
-  flushDefaultsSave().finally(() => refreshProviderHealth());
+  showHealthChecking();
+  flushDefaultsSave().finally(() => refreshProviderHealth({ fromClick: true }));
 });
 $("d-providers").addEventListener("click", (e) => {
   const btn = e.target.closest("button");
