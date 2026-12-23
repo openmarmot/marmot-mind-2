@@ -13,7 +13,7 @@ _ASK_TIMEOUT = 300
 _DEFAULT_SYSTEM = (
     "You are a focused assistant. Follow the instruction and reply with the result only."
 )
-_DEFAULT_MAX_TOKENS = 2048
+_DEFAULT_MAX_TOKENS = 8192
 _MIN_MAX_TOKENS = 16
 _MAX_MAX_TOKENS = 32768
 _MAX_FILES = 8
