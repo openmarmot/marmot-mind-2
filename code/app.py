@@ -295,6 +295,9 @@ def create_app(data_dir: str | None = None) -> Flask:
             if "llm_mode" in body:
                 mode = _parse_llm_mode(body.get("llm_mode"))
                 rt.store.set_config("llm_mode", mode)
+            # Auto never writes llm_base_url / llm_model / max_context. Those
+            # stay the mind's manual copy, even if the client sent the live
+            # system-wide values while switching over.
             _apply_llm_fields(rt.store.set_config, body, include_llm=(mode == "manual"))
         except ValueError as e:
             return jsonify({"error": str(e)}), 400

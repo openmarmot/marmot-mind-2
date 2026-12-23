@@ -242,6 +242,12 @@ class ApiTests(unittest.TestCase):
         self.assertIn("wakeIsAhead", html)
         self.assertIn("These settings belong to", html)
         self.assertIn("Close settings", html)
+        self.assertIn("Web Search", html)
+        self.assertIn("d-save-status", html)
+        self.assertIn("m-save-status", html)
+        self.assertNotIn('id="d-save"', html)
+        self.assertNotIn('id="m-save"', html)
+        self.assertNotIn("Save auto settings", html)
         self.assertNotIn("America/Phoenix", html)
 
     def test_settings_hide_the_key(self):

@@ -428,6 +428,27 @@
   .mode-opts { display: flex; gap: 16px; flex-wrap: wrap; font-weight: 450; color: var(--text); }
   .mode-opts label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
   .row-btns { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .settings-group {
+    display: flex; flex-direction: column; gap: 14px;
+  }
+  .settings-group + .settings-group {
+    border-top: 1px solid var(--line);
+    padding-top: 18px;
+  }
+  .settings-group h3 {
+    margin: 0; font-size: 12px; color: var(--muted); font-weight: 650;
+    letter-spacing: .04em; text-transform: uppercase;
+  }
+  .auto-summary {
+    margin: 0; color: var(--text); font-size: 13px; font-weight: 450;
+    overflow-wrap: anywhere;
+  }
+  .save-status {
+    min-height: 1.2em; margin: 0;
+    color: var(--faint); font-size: 12px; font-weight: 600;
+  }
+  .save-status.ok { color: var(--ok); }
+  .save-status.error { color: var(--danger); }
   .stats {
     display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
   }
@@ -636,50 +657,64 @@
         <label class="field">Your name
           <input id="d-name" type="text" maxlength="40" autocomplete="off">
         </label>
-        <label class="field">LLM endpoint
-          <input id="d-url" type="text" placeholder="http://127.0.0.1:8000/v1" autocomplete="off">
-        </label>
-        <label class="field">Model
-          <input id="d-model" type="text" placeholder="model name" autocomplete="off">
-        </label>
-        <label class="field">Context window (tokens)
-          <input id="d-context" type="text" inputmode="numeric" placeholder="blank for no limit" autocomplete="off">
-        </label>
-        <div class="field">Brave search key
-          <div class="keyline">
-            <input id="d-brave" type="password" placeholder="optional" autocomplete="new-password">
-            <button class="btn ghost small" id="d-brave-clear" type="button">Clear</button>
+        <div class="settings-group">
+          <h3>LLM</h3>
+          <p class="muted" style="margin:0">These values are what Auto minds use. A blank endpoint or model is left as it is. A blank context window clears the limit.</p>
+          <label class="field">LLM endpoint
+            <input id="d-url" type="text" placeholder="http://127.0.0.1:8000/v1" autocomplete="off">
+          </label>
+          <label class="field">Model
+            <input id="d-model" type="text" placeholder="model name" autocomplete="off">
+          </label>
+          <label class="field">Context window (tokens)
+            <input id="d-context" type="text" inputmode="numeric" placeholder="blank for no limit" autocomplete="off">
+          </label>
+        </div>
+        <div class="settings-group">
+          <h3>Web Search</h3>
+          <p class="muted" style="margin:0">Brave Search key copied onto a new mind. Each mind keeps its own key after that. This is not an LLM setting.</p>
+          <div class="field">Brave search key
+            <div class="keyline">
+              <input id="d-brave" type="password" placeholder="optional" autocomplete="new-password">
+              <button class="btn ghost small" id="d-brave-clear" type="button">Clear</button>
+            </div>
           </div>
         </div>
-        <div class="row-btns">
-          <button class="btn" id="d-save" type="button">Save auto settings</button>
-        </div>
+        <p class="save-status" id="d-save-status" role="status" aria-live="polite"></p>
       </div>
       <div class="body" id="drawer-mind" hidden>
-        <p class="muted" id="mind-blurb" style="margin:0">This mind’s model. A blank endpoint or model is left as it is. A blank context window clears the limit.</p>
-        <div class="field">LLM settings
-          <div class="mode-opts">
-            <label><input type="radio" name="m-mode" id="m-mode-auto" value="auto"> Auto <span class="muted">— system-wide</span></label>
-            <label><input type="radio" name="m-mode" id="m-mode-manual" value="manual"> Manual <span class="muted">— this mind</span></label>
+        <div class="settings-group">
+          <h3>LLM</h3>
+          <p class="muted" id="mind-blurb" style="margin:0">This mind’s model. A blank endpoint or model is left as it is. A blank context window clears the limit.</p>
+          <div class="field">LLM settings
+            <div class="mode-opts">
+              <label><input type="radio" name="m-mode" id="m-mode-auto" value="auto"> Auto <span class="muted">— system-wide</span></label>
+              <label><input type="radio" name="m-mode" id="m-mode-manual" value="manual"> Manual <span class="muted">— this mind</span></label>
+            </div>
+          </div>
+          <p class="auto-summary" id="m-auto-summary" hidden></p>
+          <label class="field">LLM endpoint
+            <input id="m-url" type="text" autocomplete="off">
+          </label>
+          <label class="field">Model
+            <input id="m-model" type="text" autocomplete="off">
+          </label>
+          <label class="field">Context window (tokens)
+            <input id="m-context" type="text" inputmode="numeric" placeholder="blank for no limit" autocomplete="off">
+          </label>
+        </div>
+        <div class="settings-group">
+          <h3>Web Search</h3>
+          <p class="muted" style="margin:0">This mind’s Brave Search key. Auto and Manual do not change it.</p>
+          <div class="field">Brave search key
+            <div class="keyline">
+              <input id="m-brave" type="password" autocomplete="new-password">
+              <button class="btn ghost small" id="m-brave-clear" type="button">Clear</button>
+            </div>
           </div>
         </div>
-        <label class="field">LLM endpoint
-          <input id="m-url" type="text" autocomplete="off">
-        </label>
-        <label class="field">Model
-          <input id="m-model" type="text" autocomplete="off">
-        </label>
-        <label class="field">Context window (tokens)
-          <input id="m-context" type="text" inputmode="numeric" placeholder="blank for no limit" autocomplete="off">
-        </label>
-        <div class="field">Brave search key
-          <div class="keyline">
-            <input id="m-brave" type="password" autocomplete="new-password">
-            <button class="btn ghost small" id="m-brave-clear" type="button">Clear</button>
-          </div>
-        </div>
+        <p class="save-status" id="m-save-status" role="status" aria-live="polite"></p>
         <div class="row-btns">
-          <button class="btn" id="m-save" type="button">Save</button>
           <button class="btn ghost" id="m-toggle" type="button">Start</button>
         </div>
         <div id="mind-stats"></div>
@@ -731,6 +766,9 @@ let containerAgain = false;
 let threadGen = 0;
 let ignoreScroll = false;
 const KEY_HINT = "Enter to send · Shift+Enter for a new line";
+const SAVE_WAIT_MS = 450;
+const defaultsSaver = { timer: 0, seq: 0, inFlight: 0, dirty: false, braveClear: false };
+const mindSaver = { timer: 0, seq: 0, inFlight: 0, dirty: false, braveClear: false, username: "", savedMode: "manual" };
 
 const $ = (id) => document.getElementById(id);
 
@@ -1016,10 +1054,11 @@ function updateChrome() {
   $("open-settings").title = m.username + "’s settings";
   $("open-settings").setAttribute("aria-label", m.username + "’s settings");
   if (state.drawer === "mind") {
-    if (m.username !== drawerMind) fillMindDrawer(m);
+    if (m.username !== drawerMind) fillMindDrawer(m, { force: true });
     else {
       $("m-toggle").textContent = m.loop_running ? "Stop" : "Start";
       renderMindStats();
+      if (!mindFormBusy()) updateMindLlmCopy(m, mindMode());
     }
   }
 }
@@ -1395,35 +1434,88 @@ function mindMode() {
   return document.querySelector('input[name="m-mode"]:checked')?.value || "manual";
 }
 
-// Fill the LLM fields from the mind's snapshot and lock them while on Auto.
-// Auto shows the effective system-wide values; manual shows this mind's own.
-function fillMindLlmFields(m, mode) {
-  const src = mode === "auto" ? (m.config.effective_llm || {}) : m.config;
-  $("m-mode-auto").checked = mode === "auto";
-  $("m-mode-manual").checked = mode === "manual";
-  $("m-url").value = src.llm_base_url || "";
-  $("m-model").value = src.llm_model || "";
-  $("m-context").value = src.max_context || "";
-  const locked = mode === "auto";
+function setSaveStatus(id, text, kind) {
+  const el = $(id);
+  el.textContent = text || "";
+  el.classList.toggle("ok", kind === "ok");
+  el.classList.toggle("error", kind === "error");
+}
+
+function fieldFocused(rootId) {
+  const root = $(rootId);
+  const ae = document.activeElement;
+  return Boolean(ae && root.contains(ae) && ae.matches("input, textarea, select"));
+}
+
+function defaultsFormBusy() {
+  return Boolean(defaultsSaver.dirty || defaultsSaver.timer || defaultsSaver.inFlight || fieldFocused("drawer-defaults"));
+}
+
+function mindFormBusy() {
+  return Boolean(mindSaver.dirty || mindSaver.timer || mindSaver.inFlight || fieldFocused("drawer-mind"));
+}
+
+function lockMindLlmFields(locked) {
   $("m-url").disabled = locked;
   $("m-model").disabled = locked;
   $("m-context").disabled = locked;
+}
+
+function autoSummaryText(m) {
+  const eff = (m && m.config && m.config.effective_llm) || {};
+  const url = eff.llm_base_url || "";
+  const model = eff.llm_model || "";
+  const ctx = eff.max_context;
+  if (!url && !model) return "Auto is using the system-wide settings, which are not set yet.";
+  const bits = [];
+  if (url) bits.push(url);
+  if (model) bits.push(model);
+  if (ctx) bits.push(ctx + " tokens");
+  return "Using " + bits.join(" · ");
+}
+
+function updateMindLlmCopy(m, mode) {
+  const locked = mode === "auto";
+  lockMindLlmFields(locked);
+  $("m-auto-summary").hidden = !locked;
+  $("m-auto-summary").textContent = locked ? autoSummaryText(m) : "";
   $("mind-blurb").textContent = locked
-    ? "On Auto, this mind uses the system-wide settings. Edit them from the gear at the bottom of the mind list."
-    : "These settings belong to " + m.username
+    ? "On Auto, this mind uses the system-wide settings. The fields below stay this mind’s saved Manual values."
+    : "These settings belong to " + (m ? m.username : "this mind")
       + ". A blank endpoint or model is left as it is. A blank context window clears the limit.";
 }
 
-function syncMindMode() {
-  const m = current();
-  if (m) fillMindLlmFields(m, mindMode());
+// Keep this mind's stored Manual values in the inputs. Auto only greys them out.
+function fillMindLlmFields(m, mode) {
+  $("m-mode-auto").checked = mode === "auto";
+  $("m-mode-manual").checked = mode === "manual";
+  $("m-url").value = m.config.llm_base_url || "";
+  $("m-model").value = m.config.llm_model || "";
+  $("m-context").value = m.config.max_context || "";
+  updateMindLlmCopy(m, mode);
 }
 
-function fillMindDrawer(m) {
+function fillMindDrawer(m, opts) {
+  const force = Boolean(opts && opts.force);
   setDrawerScope("This mind", m.username);
-  fillMindLlmFields(m, m.config.llm_mode || "manual");
-  $("m-brave").value = "";
-  $("m-brave").placeholder = m.config.brave_api_key_set ? "Key saved — type to replace" : "optional";
+  const sameMind = m.username === drawerMind;
+  if (force || !sameMind || !mindFormBusy()) {
+    const mode = m.config.llm_mode || "manual";
+    fillMindLlmFields(m, mode);
+    if (!$("m-brave").matches(":focus")) {
+      $("m-brave").value = "";
+      $("m-brave").placeholder = m.config.brave_api_key_set ? "Key saved — type to replace" : "optional";
+    }
+    mindSaver.savedMode = mode;
+    mindSaver.username = m.username;
+    if (force || !sameMind) {
+      mindSaver.dirty = false;
+      mindSaver.braveClear = false;
+      setSaveStatus("m-save-status", "");
+    }
+  } else {
+    updateMindLlmCopy(m, mindMode());
+  }
   $("m-toggle").textContent = m.loop_running ? "Stop" : "Start";
   drawerMind = m.username;
   if (containerFor !== m.username) {
@@ -1434,7 +1526,29 @@ function fillMindDrawer(m) {
   refreshContainer();
 }
 
+function fillDefaultsDrawer(opts) {
+  const force = Boolean(opts && opts.force);
+  const s = state.settings;
+  setDrawerScope("System-wide", "Auto settings");
+  if (force || !defaultsFormBusy()) {
+    $("d-name").value = s.display_name || "You";
+    $("d-url").value = s.llm_base_url || "";
+    $("d-model").value = s.llm_model || "";
+    $("d-context").value = s.max_context || "";
+    if (!$("d-brave").matches(":focus")) {
+      $("d-brave").value = "";
+      $("d-brave").placeholder = s.brave_api_key_set ? "Key saved — type to replace" : "optional";
+    }
+    if (force) {
+      defaultsSaver.dirty = false;
+      defaultsSaver.braveClear = false;
+      setSaveStatus("d-save-status", "");
+    }
+  }
+}
+
 function openDrawer(which) {
+  if (state.drawer && state.drawer !== which) flushOpenSettings();
   if (!state.drawer) state.drawerReturn = document.activeElement;
   state.drawer = which;
   $("drawer").hidden = false;
@@ -1444,24 +1558,24 @@ function openDrawer(which) {
   markDrawerButtons();
   if (which === "defaults") {
     drawerMind = "";
-    const s = state.settings;
-    setDrawerScope("System-wide", "Auto settings");
-    $("d-name").value = s.display_name || "You";
-    $("d-url").value = s.llm_base_url || "";
-    $("d-model").value = s.llm_model || "";
-    $("d-context").value = s.max_context || "";
-    $("d-brave").value = "";
-    $("d-brave").placeholder = s.brave_api_key_set ? "Key saved — type to replace" : "optional";
+    fillDefaultsDrawer({ force: true });
     $("d-name").focus();
   } else if (which === "mind") {
     const m = current();
     if (!m) return closeDrawer();
-    fillMindDrawer(m);
-    $("m-url").focus();
+    fillMindDrawer(m, { force: true });
+    if (mindMode() === "auto") $("m-mode-auto").focus();
+    else $("m-url").focus();
   }
 }
 
+function flushOpenSettings() {
+  if (state.drawer === "defaults") flushDefaultsSave();
+  else if (state.drawer === "mind") flushMindSave();
+}
+
 function closeDrawer() {
+  flushOpenSettings();
   const back = state.drawerReturn;
   state.drawer = null;
   state.drawerReturn = null;
@@ -1500,9 +1614,10 @@ async function loadSettings() {
   timeZone = state.settings.time_zone || "";
   const note = $("clock-note");
   if (note && state.settings.time_zone_label) {
-    note.textContent = "Defaults are copied onto a new mind. Your name is what that mind calls you. Times are "
+    note.textContent = "System-wide auto settings. Minds set to Auto use these live — change them and auto minds pick them up on their next loop. New minds start on Auto. Your name is what minds call you. Times are "
       + state.settings.time_zone_label + ", the same clock the mind uses.";
   }
+  if (state.drawer === "defaults") fillDefaultsDrawer();
   state.listSig = "";
   state.threadSig = "";
   updateChrome();
@@ -1510,6 +1625,9 @@ async function loadSettings() {
 }
 
 async function selectMind(name) {
+  if (state.drawer === "mind" && mindSaver.username && mindSaver.username !== name) {
+    flushMindSave({ username: mindSaver.username });
+  }
   if (state.selected !== name) {
     state.messages = [];
     state.threadSig = "";
@@ -1703,41 +1821,201 @@ async function sendMessage() {
   }
 }
 
-async function saveDefaults(extra) {
-  const body = Object.assign({
+function defaultsSaveBody() {
+  const body = {
     display_name: $("d-name").value,
     llm_base_url: $("d-url").value,
     llm_model: $("d-model").value,
     max_context: $("d-context").value,
-  }, extra || {});
-  const brave = $("d-brave").value.trim();
-  if (brave) body.brave_api_key = brave;
-  const data = await api("/api/settings", { method: "POST", body });
-  state.settings = data.settings;
-  state.threadSig = "";
-  updateChrome();
-  if (state.messages.length) renderThread();
-  toast("Auto settings saved");
-  $("d-brave").value = "";
-  $("d-brave").placeholder = state.settings.brave_api_key_set ? "Key saved — type to replace" : "optional";
+  };
+  if (defaultsSaver.braveClear) body.brave_api_key = "";
+  else {
+    const brave = $("d-brave").value.trim();
+    if (brave) body.brave_api_key = brave;
+  }
+  return body;
 }
 
-async function saveMind(extra) {
-  const m = current();
-  if (!m) return;
-  const mode = mindMode();
-  const body = Object.assign({ llm_mode: mode }, extra || {});
-  if (mode === "manual") {
+function mindSaveBody(opts) {
+  const mode = (opts && opts.mode) || mindMode();
+  const body = { llm_mode: mode };
+  // Persist the Manual fields whenever this mind is still stored as Manual,
+  // even if the radio has already moved to Auto.
+  if (mode === "manual" || mindSaver.savedMode === "manual") {
     body.llm_base_url = $("m-url").value;
     body.llm_model = $("m-model").value;
     body.max_context = $("m-context").value;
   }
-  const brave = $("m-brave").value.trim();
-  if (brave) body.brave_api_key = brave;
-  const data = await api(`/api/minds/${encodeURIComponent(m.username)}/config`, { method: "POST", body });
-  replaceMind(data.mind);
-  toast("Saved");
-  if (state.drawer === "mind") fillMindDrawer(data.mind);
+  if ((opts && opts.braveClear) || mindSaver.braveClear) body.brave_api_key = "";
+  else {
+    const brave = $("m-brave").value.trim();
+    if (brave) body.brave_api_key = brave;
+  }
+  if (mindSaver.savedMode === "manual" && mode === "auto") body.llm_mode = "manual";
+  return body;
+}
+
+function queueDefaultsSave() {
+  defaultsSaver.dirty = true;
+  setSaveStatus("d-save-status", "Saving…");
+  clearTimeout(defaultsSaver.timer);
+  defaultsSaver.timer = setTimeout(() => {
+    defaultsSaver.timer = 0;
+    flushDefaultsSave();
+  }, SAVE_WAIT_MS);
+}
+
+function queueMindSave() {
+  mindSaver.dirty = true;
+  setSaveStatus("m-save-status", "Saving…");
+  clearTimeout(mindSaver.timer);
+  mindSaver.timer = setTimeout(() => {
+    mindSaver.timer = 0;
+    flushMindSave();
+  }, SAVE_WAIT_MS);
+}
+
+function defaultsDifferFromSaved() {
+  const s = state.settings || {};
+  const name = ($("d-name").value || "").trim() || "You";
+  const savedName = (s.display_name || "You");
+  const context = String($("d-context").value || "").trim();
+  const savedContext = s.max_context == null ? "" : String(s.max_context);
+  return name !== savedName
+    || $("d-url").value !== (s.llm_base_url || "")
+    || $("d-model").value !== (s.llm_model || "")
+    || context !== savedContext
+    || Boolean($("d-brave").value.trim());
+}
+
+async function flushDefaultsSave() {
+  clearTimeout(defaultsSaver.timer);
+  defaultsSaver.timer = 0;
+  if (!defaultsSaver.dirty && !defaultsSaver.braveClear && !defaultsDifferFromSaved()) return;
+  const body = defaultsSaveBody();
+  const sentBrave = Object.prototype.hasOwnProperty.call(body, "brave_api_key");
+  defaultsSaver.dirty = false;
+  defaultsSaver.braveClear = false;
+  const seq = ++defaultsSaver.seq;
+  defaultsSaver.inFlight += 1;
+  setSaveStatus("d-save-status", "Saving…");
+  try {
+    const data = await api("/api/settings", { method: "POST", body });
+    if (seq !== defaultsSaver.seq) return;
+    state.settings = data.settings;
+    state.threadSig = "";
+    updateChrome();
+    if (state.messages.length) renderThread();
+    if (defaultsSaver.dirty) {
+      queueDefaultsSave();
+      return;
+    }
+    syncUnfocusedDefaults();
+    if (sentBrave && !$("d-brave").matches(":focus")) {
+      $("d-brave").value = "";
+      $("d-brave").placeholder = state.settings.brave_api_key_set ? "Key saved — type to replace" : "optional";
+    }
+    setSaveStatus("d-save-status", "Saved", "ok");
+  } catch (err) {
+    if (seq !== defaultsSaver.seq) return;
+    defaultsSaver.dirty = true;
+    setSaveStatus("d-save-status", err.message || "Could not save", "error");
+  } finally {
+    defaultsSaver.inFlight = Math.max(0, defaultsSaver.inFlight - 1);
+  }
+}
+
+function syncUnfocusedDefaults() {
+  const s = state.settings;
+  if (!$("d-name").matches(":focus")) $("d-name").value = s.display_name || "You";
+  if (!$("d-url").matches(":focus")) $("d-url").value = s.llm_base_url || "";
+  if (!$("d-model").matches(":focus")) $("d-model").value = s.llm_model || "";
+  if (!$("d-context").matches(":focus")) $("d-context").value = s.max_context == null ? "" : String(s.max_context);
+}
+
+function syncUnfocusedMindFields(mind) {
+  if (!mind || mindMode() !== "manual") return;
+  if (!$("m-url").matches(":focus")) $("m-url").value = mind.config.llm_base_url || "";
+  if (!$("m-model").matches(":focus")) $("m-model").value = mind.config.llm_model || "";
+  if (!$("m-context").matches(":focus")) {
+    $("m-context").value = mind.config.max_context == null ? "" : String(mind.config.max_context);
+  }
+}
+
+async function postMindConfig(name, body) {
+  return api(`/api/minds/${encodeURIComponent(name)}/config`, { method: "POST", body });
+}
+
+async function flushMindSave(opts) {
+  clearTimeout(mindSaver.timer);
+  mindSaver.timer = 0;
+  const name = (opts && opts.username) || mindSaver.username || (current() && current().username) || "";
+  if (!name) return;
+  const targetMode = (opts && opts.mode) || mindMode();
+  const force = Boolean(opts && (opts.force || opts.mode || opts.braveClear));
+  if (!mindSaver.dirty && !mindSaver.braveClear && !force && !mindDifferFromSaved()) return;
+  const body = mindSaveBody({ ...(opts || {}), mode: targetMode });
+  const sentBrave = Object.prototype.hasOwnProperty.call(body, "brave_api_key");
+  const switchToAuto = mindSaver.savedMode === "manual" && targetMode === "auto";
+  mindSaver.dirty = false;
+  mindSaver.braveClear = false;
+  const seq = ++mindSaver.seq;
+  mindSaver.inFlight += 1;
+  setSaveStatus("m-save-status", "Saving…");
+  try {
+    let data = await postMindConfig(name, body);
+    if (seq !== mindSaver.seq) return;
+    mindSaver.savedMode = data.mind.config.llm_mode || body.llm_mode;
+    if (switchToAuto) {
+      data = await postMindConfig(name, { llm_mode: "auto" });
+      if (seq !== mindSaver.seq) return;
+      mindSaver.savedMode = "auto";
+    }
+    replaceMind(data.mind);
+    if (mindSaver.dirty) {
+      queueMindSave();
+      return;
+    }
+    if (state.drawer === "mind" && drawerMind === name) {
+      syncUnfocusedMindFields(data.mind);
+      updateMindLlmCopy(data.mind, mindMode());
+      if (sentBrave && !$("m-brave").matches(":focus")) {
+        $("m-brave").value = "";
+        $("m-brave").placeholder = data.mind.config.brave_api_key_set ? "Key saved — type to replace" : "optional";
+      }
+    }
+    setSaveStatus("m-save-status", "Saved", "ok");
+  } catch (err) {
+    if (seq !== mindSaver.seq) return;
+    mindSaver.dirty = true;
+    setSaveStatus("m-save-status", err.message || "Could not save", "error");
+  } finally {
+    mindSaver.inFlight = Math.max(0, mindSaver.inFlight - 1);
+  }
+}
+
+function mindDifferFromSaved() {
+  const m = current();
+  if (!m || m.username !== mindSaver.username) return false;
+  if ((m.config.llm_mode || "manual") !== mindMode()) return true;
+  if (mindMode() === "manual") {
+    const savedContext = m.config.max_context == null ? "" : String(m.config.max_context);
+    if ($("m-url").value !== (m.config.llm_base_url || "")) return true;
+    if ($("m-model").value !== (m.config.llm_model || "")) return true;
+    if (String($("m-context").value || "").trim() !== savedContext) return true;
+  }
+  return Boolean($("m-brave").value.trim());
+}
+
+async function onMindModeChange() {
+  const next = mindMode();
+  updateMindLlmCopy(current(), next);
+  mindSaver.dirty = true;
+  await flushMindSave({
+    mode: next,
+    username: mindSaver.username || (current() && current().username) || "",
+    force: true,
+  });
 }
 
 function replaceMind(mind) {
@@ -1915,18 +2193,34 @@ $("m-toggle").addEventListener("click", async () => {
   try { await toggleLoop(m.username, m.loop_running); }
   catch (err) { toast(err.message); }
 });
-$("d-save").addEventListener("click", () => saveDefaults().catch((err) => toast(err.message)));
+["d-name", "d-url", "d-model", "d-context", "d-brave"].forEach((id) => {
+  $(id).addEventListener("input", queueDefaultsSave);
+  $(id).addEventListener("blur", () => {
+    if (defaultsDifferFromSaved()) defaultsSaver.dirty = true;
+    flushDefaultsSave();
+  });
+});
+["m-url", "m-model", "m-context", "m-brave"].forEach((id) => {
+  $(id).addEventListener("input", queueMindSave);
+  $(id).addEventListener("blur", () => {
+    if (mindDifferFromSaved()) mindSaver.dirty = true;
+    flushMindSave();
+  });
+});
 $("d-brave-clear").addEventListener("click", () => {
   $("d-brave").value = "";
-  saveDefaults({ brave_api_key: "" }).catch((err) => toast(err.message));
+  defaultsSaver.braveClear = true;
+  defaultsSaver.dirty = true;
+  flushDefaultsSave();
 });
-$("m-save").addEventListener("click", () => saveMind().catch((err) => toast(err.message)));
 $("m-brave-clear").addEventListener("click", () => {
   $("m-brave").value = "";
-  saveMind({ brave_api_key: "" }).catch((err) => toast(err.message));
+  mindSaver.braveClear = true;
+  mindSaver.dirty = true;
+  flushMindSave({ braveClear: true, force: true });
 });
-$("m-mode-auto").addEventListener("change", syncMindMode);
-$("m-mode-manual").addEventListener("change", syncMindMode);
+$("m-mode-auto").addEventListener("change", () => { onMindModeChange().catch((err) => setSaveStatus("m-save-status", err.message, "error")); });
+$("m-mode-manual").addEventListener("change", () => { onMindModeChange().catch((err) => setSaveStatus("m-save-status", err.message, "error")); });
 $("m-clear").addEventListener("click", async () => {
   const m = current();
   if (!m || !confirm("Clear this chat? Notes and memory stay.")) return;
