@@ -68,7 +68,8 @@ _PLAN_WAKE_TOOL = {
             "Schedule the next time you think. Pass delay_seconds, or at as a local "
             "time (YYYY-MM-DD HH:MM, or HH:MM). The notes name that clock. If both are "
             "set, at wins. About 20 seconds to 24 hours. A new message from the human "
-            "can wake you sooner. Skipping this waits 5 minutes."
+            "can wake you sooner. A message from another mind wakes you only when the "
+            "next scheduled wake is more than 5 minutes away. Skipping this waits 5 minutes."
         ),
         "parameters": {
             "type": "object",

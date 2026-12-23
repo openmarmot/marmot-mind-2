@@ -210,8 +210,28 @@ class MindStore:
                     detail TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS mind_messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    direction TEXT NOT NULL,
+                    peer TEXT NOT NULL,
+                    sender TEXT NOT NULL,
+                    recipient TEXT NOT NULL,
+                    thread_id TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    attachments TEXT NOT NULL,
+                    wake INTEGER NOT NULL,
+                    created_at TEXT NOT NULL,
+                    read_at TEXT
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_attachments_message
                     ON attachments(message_id);
+                CREATE INDEX IF NOT EXISTS idx_mind_messages_peer
+                    ON mind_messages(peer, id);
+                CREATE INDEX IF NOT EXISTS idx_mind_messages_thread
+                    ON mind_messages(thread_id, id);
+                CREATE INDEX IF NOT EXISTS idx_mind_messages_unread
+                    ON mind_messages(direction, read_at, id);
                 """
             )
 
@@ -880,6 +900,187 @@ class MindStore:
             "text": row["text"] or "",
             "created_at": row["created_at"],
             "attachments": attachments,
+        }
+
+    # ----- mind-to-mind inbox (separate from the human chat) -----
+    def add_mind_message(
+        self,
+        *,
+        direction: str,
+        peer: str,
+        sender: str,
+        recipient: str,
+        thread_id: str,
+        text: str,
+        attachments: list | None = None,
+        wake: bool = True,
+        read_at: str | None = None,
+    ) -> dict:
+        direction = (direction or "").strip()
+        if direction not in ("in", "out"):
+            raise ValueError("direction must be in or out")
+        peer = (peer or "").strip()
+        sender = (sender or "").strip()
+        recipient = (recipient or "").strip()
+        thread_id = (thread_id or "").strip()
+        if not peer or not sender or not recipient or not thread_id:
+            raise ValueError("mind message is missing a peer, sender, recipient, or thread")
+        payload = json.dumps(list(attachments or []), ensure_ascii=False)
+        created = utcnow_iso()
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO mind_messages
+                    (direction, peer, sender, recipient, thread_id, text,
+                     attachments, wake, created_at, read_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    direction,
+                    peer,
+                    sender,
+                    recipient,
+                    thread_id,
+                    text or "",
+                    payload,
+                    1 if wake else 0,
+                    created,
+                    read_at,
+                ),
+            )
+            mid = int(cur.lastrowid)
+            row = conn.execute(
+                "SELECT * FROM mind_messages WHERE id = ?", (mid,)
+            ).fetchone()
+        return self._public_mind_message(row)
+
+    def get_mind_message(self, message_id: int) -> dict | None:
+        try:
+            mid = int(message_id)
+        except (TypeError, ValueError):
+            return None
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM mind_messages WHERE id = ?", (mid,)
+            ).fetchone()
+        if not row:
+            return None
+        return self._public_mind_message(row)
+
+    def list_mind_messages(
+        self,
+        *,
+        with_mind: str | None = None,
+        thread_id: str | None = None,
+        limit: int = 20,
+        before_id: int | None = None,
+    ) -> list[dict]:
+        limit = max(1, min(int(limit or 20), 200))
+        clauses = []
+        args: list = []
+        peer = (with_mind or "").strip()
+        if peer:
+            clauses.append("lower(peer) = ?")
+            args.append(peer.lower())
+        thread = (thread_id or "").strip()
+        if thread:
+            clauses.append("thread_id = ?")
+            args.append(thread)
+        if before_id is not None:
+            clauses.append("id < ?")
+            args.append(int(before_id))
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        args.append(limit)
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM mind_messages{where} ORDER BY id DESC LIMIT ?",
+                args,
+            ).fetchall()
+        return [self._public_mind_message(row) for row in reversed(rows)]
+
+    def unread_incoming_mind_messages(self, limit: int = 40) -> list[dict]:
+        limit = max(1, min(int(limit or 40), 200))
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM mind_messages
+                WHERE direction = 'in' AND read_at IS NULL
+                ORDER BY id ASC LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        return [self._public_mind_message(row) for row in rows]
+
+    def unread_mind_message_count(self) -> int:
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT COUNT(*) AS n FROM mind_messages
+                WHERE direction = 'in' AND read_at IS NULL
+                """
+            ).fetchone()
+        return int(row["n"] or 0)
+
+    def mind_message_count(self) -> int:
+        with self._connect() as conn:
+            row = conn.execute("SELECT COUNT(*) AS n FROM mind_messages").fetchone()
+        return int(row["n"] or 0)
+
+    def mark_mind_messages_read(self, ids: list[int]) -> int:
+        wanted = []
+        for item in ids or []:
+            try:
+                wanted.append(int(item))
+            except (TypeError, ValueError):
+                continue
+        if not wanted:
+            return 0
+        now = utcnow_iso()
+        marks = ",".join("?" * len(wanted))
+        with self._connect() as conn:
+            cur = conn.execute(
+                f"""
+                UPDATE mind_messages
+                SET read_at = ?
+                WHERE id IN ({marks}) AND direction = 'in' AND read_at IS NULL
+                """,
+                [now, *wanted],
+            )
+            return int(cur.rowcount or 0)
+
+    def _public_mind_message(self, row) -> dict:
+        raw = row["attachments"] or "[]"
+        try:
+            attachments = json.loads(raw)
+        except Exception:
+            attachments = []
+        if not isinstance(attachments, list):
+            attachments = []
+        cleaned = []
+        for item in attachments:
+            if not isinstance(item, dict):
+                continue
+            name = item.get("filename") or item.get("name") or "file"
+            cleaned.append({
+                "filename": name,
+                "name": name,
+                "bytes": int(item.get("bytes") or 0),
+                "mime": item.get("mime") or "application/octet-stream",
+                "transfer_id": item.get("transfer_id") or "",
+                "stored_name": item.get("stored_name") or name,
+            })
+        return {
+            "id": int(row["id"]),
+            "direction": row["direction"],
+            "peer": row["peer"],
+            "sender": row["sender"],
+            "recipient": row["recipient"],
+            "thread_id": row["thread_id"],
+            "text": row["text"] or "",
+            "attachments": cleaned,
+            "wake": bool(row["wake"]),
+            "created_at": row["created_at"],
+            "read_at": row["read_at"],
         }
 
 

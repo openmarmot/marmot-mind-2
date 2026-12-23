@@ -220,7 +220,14 @@ def create_app(data_dir: str | None = None) -> Flask:
     mind_root = os.path.join(data_dir, "minds")
     os.makedirs(mind_root, exist_ok=True)
     _settings_path = os.path.join(data_dir, "settings.json")
-    _minds = MindManager(mind_root, _load_system_prompt(), _read_settings)
+    shared_root = os.path.join(data_dir, "shared", "transfers")
+    os.makedirs(shared_root, exist_ok=True)
+    _minds = MindManager(
+        mind_root,
+        _load_system_prompt(),
+        _read_settings,
+        shared_root=shared_root,
+    )
     _minds.load_existing()
 
     app = Flask(__name__, template_folder=os.path.join(BASE_DIR, "templates"))
@@ -359,6 +366,11 @@ def create_app(data_dir: str | None = None) -> Flask:
             # stay the mind's manual copy, even if the client sent the live
             # system-wide values while switching over.
             _apply_llm_fields(rt.store.set_config, body, include_llm=(mode == "manual"))
+            if "mind_messaging_enabled" in body:
+                flag = body.get("mind_messaging_enabled")
+                if not isinstance(flag, bool):
+                    raise ValueError("mind_messaging_enabled must be true or false")
+                rt.store.set_config("mind_messaging_enabled", flag)
         except ValueError as e:
             return jsonify({"error": str(e)}), 400
         return jsonify({"ok": True, "mind": rt.snapshot()})
@@ -483,6 +495,56 @@ def create_app(data_dir: str | None = None) -> Flask:
         cleared = rt.store.clear_messages()
         return jsonify({"ok": True, "cleared": cleared, "latest_id": 0, "count": 0})
 
+    @app.get("/api/minds/<username>/mind-messages")
+    def api_mind_messages(username):
+        rt, err = _mind_or_404(username)
+        if err:
+            return err
+        limit = request.args.get("limit", 50)
+        try:
+            limit_n = max(1, min(int(limit), 200))
+        except (TypeError, ValueError):
+            limit_n = 50
+        with_mind = request.args.get("with") or request.args.get("with_mind")
+        thread_id = request.args.get("thread_id")
+        before = request.args.get("before")
+        before_id = None
+        if before not in (None, ""):
+            try:
+                before_id = int(before)
+            except (TypeError, ValueError):
+                return jsonify({"error": "before must be an integer"}), 400
+        messages = _minds.public_mind_messages(
+            rt.username,
+            with_mind=with_mind,
+            thread_id=thread_id,
+            limit=limit_n,
+            before_id=before_id,
+        )
+        return jsonify({
+            "messages": messages,
+            "count": rt.store.mind_message_count(),
+            "unread": rt.store.unread_mind_message_count(),
+            "mind_messaging_enabled": rt.snapshot()["config"]["mind_messaging_enabled"],
+        })
+
+    @app.get("/api/minds/<username>/mind-files/<int:message_id>/<path:filename>")
+    def api_mind_file(username, message_id, filename):
+        rt, err = _mind_or_404(username)
+        if err:
+            return err
+        found = _minds.transfer_file_for_message(rt.username, message_id, filename)
+        if not found:
+            return jsonify({"error": "not found"}), 404
+        path, att = found
+        return send_file(
+            path,
+            mimetype=att.get("mime") or "application/octet-stream",
+            download_name=att.get("filename") or "file",
+            as_attachment=True,
+            conditional=True,
+        )
+
     @app.get("/api/minds/<username>/files/<fid>")
     def api_file(username, fid):
         rt, err = _mind_or_404(username)
@@ -514,6 +576,10 @@ class QuietRequestHandler(WSGIRequestHandler):
         if path in ("/api/minds", "/health") and str(code).startswith("2"):
             return
         if path.endswith("/messages") and str(code).startswith("2"):
+            return
+        if path.endswith("/mind-messages") and str(code).startswith("2"):
+            return
+        if "/mind-files/" in path:
             return
         super().log_request(code, size)
 

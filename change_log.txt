@@ -1,5 +1,6 @@
 -----------------------
 december 23 2026
+- minds can message each other through a separate inbox. each mind can firewall that mail. attachments are copied by the host into an immutable transfer directory, and the recipient saves a file into its own workspace. a mind message wakes the recipient early only when the next scheduled wake is more than 5 minutes away
 - ask_llm is a one-shot completion a mind can call for focused text work. it uses the same auto or manual llm as the current tick, can read text files under /workspace, and does not pass tools or the chat history
 - check health now shows checking on the button and provider badges, then a timestamped summary such as checked 08:09:12 — 2/2 healthy. a short highlight confirms a fresh check even when the counts stay the same. each provider’s health detail is shown when it is not simply ok
 - auto llm settings now keep an ordered provider list and a routing mode. first healthy tries each provider in order and uses the first one whose health check passes. a blank health url counts as available. listing minds does not run those checks. a settings.json that still has a single endpoint is treated as one provider

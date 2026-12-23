@@ -19,12 +19,30 @@ from llm_auto import (
     effective_auto_llm,
     resolve_auto_llm,
 )
+from mind_mail import (
+    MAX_MIND_TEXT,
+    TransferStore,
+    messaging_enabled,
+    new_thread_id,
+    normalize_file_paths,
+    read_sender_file,
+    valid_thread_id,
+    workspace_dest_path,
+    write_workspace_file,
+)
 from personality import next_reflection_at
-from sandbox import SandboxError, configured_sandbox
-from storage import MindStore, list_usernames
+from sandbox import SandboxError, configured_sandbox, sandbox_enabled
+from storage import MindStore, list_usernames, safe_filename
 
 _MAX_SLEEP_SECONDS = 24 * 3600
 _DEFAULT_SLEEP_SECONDS = 300.0
+# Early mind-to-mind wakes only interrupt a sleep longer than this.
+_MIND_WAKE_HORIZON_SECONDS = 300.0
+# Per sender→recipient pair: at most this many early wakes in the window.
+_PAIR_WAKE_LIMIT = 4
+_PAIR_WAKE_WINDOW_SECONDS = 600.0
+# Consecutive mind-triggered early wakes with no human message in between.
+_STREAK_WAKE_LIMIT = 5
 
 
 def _coerce_max_context(value) -> int | None:
@@ -110,6 +128,7 @@ class MindRuntime:
         self.loop_running = False
         self.thinking = False
         self.suppress_until_id = 0
+        self.manager = None
         self._session_mark = time.monotonic()
         self._uptime_mark = time.monotonic()
 
@@ -193,6 +212,41 @@ class MindRuntime:
                 log("👀 message from the human — waking")
             finally:
                 reset_log_name(token)
+        if self.manager is not None:
+            self.manager.note_human_message(self.username)
+
+    def consider_mind_wake(self, sender: str) -> dict:
+        """Maybe interrupt sleep for a mind-to-mind message.
+
+        Delivery has already happened. This only decides whether to wake.
+        A sleep that ends within 5 minutes is left alone so the GPU stays
+        quiet until the scheduled tick.
+        """
+        sender = (sender or "").strip() or "another mind"
+        if not self.store.get_config("loop_enabled"):
+            return {"woke": False, "wake_detail": "loop stopped"}
+        if not self.loop_running:
+            return {"woke": False, "wake_detail": "loop stopped"}
+        if self.thinking or self.tick_lock.locked():
+            return {"woke": False, "wake_detail": "already thinking"}
+        remaining = _seconds_until_wake(self.store)
+        if remaining <= _MIND_WAKE_HORIZON_SECONDS:
+            return {"woke": False, "wake_detail": "already waking within 5 minutes"}
+        with self.state_lock:
+            if self.thinking or self.tick_lock.locked():
+                return {"woke": False, "wake_detail": "already thinking"}
+            if not self.loop_running:
+                return {"woke": False, "wake_detail": "loop stopped"}
+            first = not self.loop_wake.is_set()
+            self.store.set_state("wake_reason", f"message from mind {sender}")
+            self.loop_wake.set()
+        if first:
+            token = set_log_name(self.username)
+            try:
+                log(f"👀 message from mind {sender} — waking")
+            finally:
+                reset_log_name(token)
+        return {"woke": True, "wake_detail": "woke early"}
 
     def _unseen_human(self) -> bool:
         last_seen = int(self.store.get_state("last_seen_message_id") or 0)
@@ -250,6 +304,7 @@ class MindRuntime:
             total_uptime=float(self.store.get_state("uptime_seconds") or 0) + self._uptime_pending(),
             llm=llm,
             llm_resolver=llm_resolver,
+            manager=self.manager,
         )
 
     def run_tick(
@@ -273,14 +328,25 @@ class MindRuntime:
         if not failed:
             self.suppress_until_id = 0
         unseen = self._unseen_human()
+        unread_mail = self.store.unread_mind_message_count() > 0
         if unseen and not failed:
             self.store.set_state("wake_reason", "message from the human")
+            return status, True
+        if unread_mail and not failed:
+            sender = self._unread_mail_sender()
+            self.store.set_state("wake_reason", f"message from mind {sender}")
             return status, True
         if unseen and failed:
             self.suppress_until_id = max(self.suppress_until_id, self.store.latest_message_id())
             return status, False
         self.suppress_until_id = 0
         return status, False
+
+    def _unread_mail_sender(self) -> str:
+        unread = self.store.unread_incoming_mind_messages(1)
+        if unread:
+            return unread[0].get("sender") or unread[0].get("peer") or "another mind"
+        return "another mind"
 
     def _loop_body(self, stop_event: threading.Event, wake_event: threading.Event):
         token = set_log_name(self.username)
@@ -338,6 +404,10 @@ class MindRuntime:
         last_seen = int(self.store.get_state("last_seen_message_id") or 0)
         if self.store.count_human_after(last_seen) > 0:
             self.store.set_state("wake_reason", "message from the human")
+            return True
+        if self.store.unread_mind_message_count() > 0:
+            sender = self._unread_mail_sender()
+            self.store.set_state("wake_reason", f"message from mind {sender}")
             return True
         nw = self.store.get_state("next_wake_after")
         delta = seconds_until(nw) if nw else None
@@ -477,6 +547,7 @@ class MindRuntime:
                 "max_context": self.store.get_config("max_context") or None,
                 "loop_enabled": bool(self.store.get_config("loop_enabled")),
                 "brave_api_key_set": bool(self.store.get_config("brave_api_key")),
+                "mind_messaging_enabled": messaging_enabled(self.store),
                 "effective_llm": self.effective_llm(),
             },
             "uptime_seconds": round(stored + pending, 3),
@@ -507,16 +578,24 @@ class MindRuntime:
             "preview": self.store.latest_preview(),
             "latest_message_id": self.store.latest_message_id(),
             "message_count": self.store.message_count(),
+            "mind_inbox_unread": self.store.unread_mind_message_count(),
+            "mind_message_count": self.store.mind_message_count(),
         }
 
 
 class MindManager:
-    def __init__(self, mind_root: str, system_prompt: str, settings_getter):
+    def __init__(self, mind_root: str, system_prompt: str, settings_getter, shared_root: str | None = None):
         self.mind_root = mind_root
         self.system_prompt = system_prompt
         self.settings_getter = settings_getter
+        data_dir = os.path.dirname(os.path.abspath(mind_root))
+        self.shared_root = shared_root or os.path.join(data_dir, "shared", "transfers")
+        self.transfers = TransferStore(self.shared_root)
         self._minds: dict[str, MindRuntime] = {}
         self._lock = threading.Lock()
+        self._wake_lock = threading.Lock()
+        self._pair_wakes: dict[tuple[str, str], list[float]] = {}
+        self._wake_streak: dict[str, int] = {}
 
     def notify(self, username: str) -> None:
         rt = self.get(username)
@@ -526,6 +605,287 @@ class MindManager:
             rt.on_human_message()
         except Exception as e:
             log(f"wake error for {username}: {e}")
+
+    def note_human_message(self, username: str) -> None:
+        key = (username or "").strip().lower()
+        if not key:
+            return
+        with self._wake_lock:
+            self._wake_streak[key] = 0
+
+    def messaging_enabled(self, username: str) -> bool:
+        rt = self.get(username)
+        if rt is None:
+            return False
+        return messaging_enabled(rt.store)
+
+    def list_reachable_minds(self, viewer: str) -> dict:
+        """Other minds this viewer can message. A firewalled viewer sees none."""
+        me = self.get(viewer)
+        if me is None:
+            return {"minds": [], "note": "unknown mind"}
+        if not messaging_enabled(me.store):
+            return {
+                "minds": [],
+                "note": "mind-to-mind messaging is disabled for this mind",
+            }
+        rows = []
+        for rt in self.all():
+            if rt.username.lower() == me.username.lower():
+                continue
+            if not messaging_enabled(rt.store):
+                continue
+            snap = rt.snapshot()
+            rows.append({
+                "username": rt.username,
+                "loop_running": bool(snap.get("loop_running")),
+                "focus": snap.get("focus") or "",
+            })
+        rows.sort(key=lambda item: item["username"].lower())
+        return {"minds": rows}
+
+    def send_mind_message(
+        self,
+        sender: str,
+        to: str,
+        message: str,
+        *,
+        wake: bool = True,
+        thread_id: str | None = None,
+        file_paths=None,
+        ctx=None,
+    ) -> dict:
+        src = self.get(sender)
+        if src is None:
+            return {"status": "error", "message": "unknown mind"}
+        if not messaging_enabled(src.store):
+            return {"status": "error", "message": "mind-to-mind messaging is disabled for this mind"}
+        dest_name = (to or "").strip()
+        if not dest_name:
+            return {"status": "error", "message": "recipient is required"}
+        if dest_name.lower() == src.username.lower():
+            return {"status": "error", "message": "cannot send a mind message to yourself"}
+        dest = self.get(dest_name)
+        if dest is None or not messaging_enabled(dest.store):
+            return {"status": "error", "message": "that mind is not reachable"}
+        text = message if isinstance(message, str) else ""
+        if not isinstance(message, str) and message is not None:
+            return {"status": "error", "message": "message must be text"}
+        text = text or ""
+        if len(text) > MAX_MIND_TEXT:
+            return {"status": "error", "message": f"message is longer than {MAX_MIND_TEXT} characters"}
+        try:
+            paths = normalize_file_paths(file_paths)
+        except ValueError as exc:
+            return {"status": "error", "message": str(exc)}
+        if not text.strip() and not paths:
+            return {"status": "error", "message": "empty message"}
+        thread = valid_thread_id(thread_id) if thread_id else None
+        if thread_id and not thread:
+            return {"status": "error", "message": "thread_id must be 1–64 letters, numbers, _ or -"}
+        if not thread:
+            thread = new_thread_id()
+        files = []
+        try:
+            for path in paths:
+                filename, data = read_sender_file(ctx, path)
+                files.append({"filename": filename, "data": data})
+        except Exception as exc:
+            return {"status": "error", "message": str(exc)}
+        attachments = []
+        if files:
+            try:
+                attachments = self.transfers.create(
+                    files, sender=src.username, recipient=dest.username
+                )
+            except Exception as exc:
+                return {"status": "error", "message": f"could not store attachments: {exc}"}
+        wake_flag = bool(wake)
+        outgoing = src.store.add_mind_message(
+            direction="out",
+            peer=dest.username,
+            sender=src.username,
+            recipient=dest.username,
+            thread_id=thread,
+            text=text,
+            attachments=attachments,
+            wake=wake_flag,
+            read_at=utcnow_iso(),
+        )
+        incoming = dest.store.add_mind_message(
+            direction="in",
+            peer=src.username,
+            sender=src.username,
+            recipient=dest.username,
+            thread_id=thread,
+            text=text,
+            attachments=attachments,
+            wake=wake_flag,
+        )
+        wake_info = self._maybe_wake_recipient(src.username, dest, wake_flag)
+        src.store.add_activity(
+            "mail",
+            f"Sent a message to {dest.username}"
+            + (f" [{len(attachments)} file(s)]" if attachments else ""),
+        )
+        dest.store.add_activity("mail", f"Received a message from {src.username}")
+        return {
+            "status": "delivered",
+            "to": dest.username,
+            "message_id": outgoing["id"],
+            "recipient_message_id": incoming["id"],
+            "thread_id": thread,
+            "attachments": [
+                {"filename": att["filename"], "bytes": att["bytes"]}
+                for att in attachments
+            ],
+            "woke": bool(wake_info.get("woke")),
+            "wake_detail": wake_info.get("wake_detail") or "",
+        }
+
+    def save_mind_file(
+        self,
+        username: str,
+        message_id,
+        filename: str,
+        dest_path: str | None = None,
+        ctx=None,
+    ) -> dict:
+        rt = self.get(username)
+        if rt is None:
+            return {"status": "error", "message": "unknown mind"}
+        if not messaging_enabled(rt.store):
+            return {"status": "error", "message": "mind-to-mind messaging is disabled for this mind"}
+        try:
+            mid = int(message_id)
+        except (TypeError, ValueError):
+            return {"status": "error", "message": "message_id must be an integer"}
+        msg = rt.store.get_mind_message(mid)
+        if not msg or msg.get("direction") != "in":
+            return {"status": "error", "message": "no incoming mind message with that id"}
+        want = safe_filename(filename or "")
+        raw_name = (filename or "").strip()
+        match = None
+        for att in msg.get("attachments") or []:
+            names = {
+                (att.get("filename") or "").strip(),
+                (att.get("stored_name") or "").strip(),
+                (att.get("name") or "").strip(),
+            }
+            if raw_name in names or want in names:
+                match = att
+                break
+        if match is None:
+            return {"status": "error", "message": "that message has no attachment with that filename"}
+        data = self.transfers.read_file(match.get("transfer_id") or "", match.get("stored_name") or match.get("filename") or "")
+        if data is None:
+            return {"status": "error", "message": "the attached file is no longer available"}
+        workspace = rt.store.workspace_dir
+        try:
+            host, shown = workspace_dest_path(
+                workspace,
+                sender=msg.get("sender") or msg.get("peer") or "mind",
+                filename=match.get("filename") or want or "file",
+                dest_path=dest_path,
+            )
+            write_workspace_file(workspace, host, data)
+        except ValueError as exc:
+            return {"status": "error", "message": str(exc)}
+        except OSError as exc:
+            return {"status": "error", "message": f"could not write the file: {exc}"}
+        if not sandbox_enabled():
+            shown = host
+        return {
+            "status": "saved",
+            "path": shown,
+            "filename": match.get("filename") or want,
+            "bytes": len(data),
+            "message_id": mid,
+        }
+
+    def public_mind_messages(self, username: str, **kwargs) -> list[dict]:
+        rt = self.get(username)
+        if rt is None:
+            return []
+        rows = rt.store.list_mind_messages(**kwargs)
+        out = []
+        for msg in rows:
+            item = dict(msg)
+            atts = []
+            for att in msg.get("attachments") or []:
+                rec = dict(att)
+                name = rec.get("filename") or rec.get("name") or "file"
+                rec["url"] = (
+                    f"/api/minds/{rt.username}/mind-files/{msg['id']}/"
+                    f"{name}"
+                )
+                atts.append(rec)
+            item["attachments"] = atts
+            out.append(item)
+        return out
+
+    def transfer_file_for_message(self, username: str, message_id, filename: str) -> tuple[str, dict] | None:
+        rt = self.get(username)
+        if rt is None:
+            return None
+        msg = rt.store.get_mind_message(message_id)
+        if not msg:
+            return None
+        want = (filename or "").strip()
+        for att in msg.get("attachments") or []:
+            names = {
+                (att.get("filename") or "").strip(),
+                (att.get("stored_name") or "").strip(),
+            }
+            if want in names:
+                path = self.transfers.file_path(
+                    att.get("transfer_id") or "",
+                    att.get("stored_name") or att.get("filename") or "",
+                )
+                if path:
+                    return path, att
+        return None
+
+    def _maybe_wake_recipient(self, sender: str, dest: MindRuntime, wake: bool) -> dict:
+        if not wake:
+            return {"woke": False, "wake_detail": "wake=False"}
+        if not dest.store.get_config("loop_enabled") or not dest.loop_running:
+            return {"woke": False, "wake_detail": "loop stopped"}
+        if dest.thinking or dest.tick_lock.locked():
+            return {"woke": False, "wake_detail": "already thinking"}
+        remaining = _seconds_until_wake(dest.store)
+        if remaining <= _MIND_WAKE_HORIZON_SECONDS:
+            return {"woke": False, "wake_detail": "already waking within 5 minutes"}
+        limited = self._wake_rate_limited(sender, dest.username)
+        if limited:
+            return {"woke": False, "wake_detail": "rate-limited"}
+        result = dest.consider_mind_wake(sender)
+        if result.get("woke"):
+            self._record_mind_wake(sender, dest.username)
+        return result
+
+    def _wake_rate_limited(self, sender: str, recipient: str) -> bool:
+        now = time.monotonic()
+        pair = ((sender or "").lower(), (recipient or "").lower())
+        recip = (recipient or "").lower()
+        with self._wake_lock:
+            stamps = [t for t in self._pair_wakes.get(pair, []) if now - t < _PAIR_WAKE_WINDOW_SECONDS]
+            self._pair_wakes[pair] = stamps
+            if len(stamps) >= _PAIR_WAKE_LIMIT:
+                return True
+            if int(self._wake_streak.get(recip) or 0) >= _STREAK_WAKE_LIMIT:
+                return True
+        return False
+
+    def _record_mind_wake(self, sender: str, recipient: str) -> None:
+        now = time.monotonic()
+        pair = ((sender or "").lower(), (recipient or "").lower())
+        recip = (recipient or "").lower()
+        with self._wake_lock:
+            stamps = [t for t in self._pair_wakes.get(pair, []) if now - t < _PAIR_WAKE_WINDOW_SECONDS]
+            stamps.append(now)
+            self._pair_wakes[pair] = stamps
+            self._wake_streak[recip] = int(self._wake_streak.get(recip) or 0) + 1
 
     def all(self) -> list[MindRuntime]:
         with self._lock:
@@ -553,6 +913,7 @@ class MindManager:
                 continue
             store = MindStore(self.mind_root, name)
             rt = MindRuntime(store, self.system_prompt, self.settings_getter)
+            rt.manager = self
             with self._lock:
                 self._minds[store.username] = rt
             if store.get_config("loop_enabled") and rt.llm_ready():
@@ -583,6 +944,7 @@ class MindManager:
             store.set_config("created_at", utcnow_iso())
             store.set_config("loop_enabled", False)
             store.set_config("llm_mode", "auto")
+            store.set_config("mind_messaging_enabled", True)
             store.set_state("last_seen_message_id", 0)
             if llm_base_url:
                 store.set_config("llm_base_url", llm_base_url)
@@ -593,6 +955,7 @@ class MindManager:
             if max_context:
                 store.set_config("max_context", int(max_context))
             rt = MindRuntime(store, self.system_prompt, self.settings_getter)
+            rt.manager = self
             self._minds[store.username] = rt
             log(f"✨ Created mind {username}")
         _provision_container(store)

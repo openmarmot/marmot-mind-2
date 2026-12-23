@@ -178,11 +178,14 @@ def build_llm_messages(
     human_name: str,
     wake_line: str | None,
     status: str | None = None,
+    mind_inbox: str | None = None,
 ) -> list:
     """System notes stay in front. The clock and other per-tick lines go after the chat.
 
     An unseen human message stays last, so a new message is still the turn to answer.
     The status line sits just before it. A scheduled wake line stays at the very end.
+    Mind-to-mind inbox text sits after the human chat and before the status line,
+    so it is never mixed into the human transcript.
     """
     system = (system_prompt or "").strip()
     extra = (notes or "").strip()
@@ -200,6 +203,8 @@ def build_llm_messages(
         break
     for msg in ordered[:split]:
         out.append(message_to_llm(msg, vision=False, human_name=human_name))
+    if (mind_inbox or "").strip():
+        out.append({"role": "user", "content": mind_inbox.strip()})
     if (status or "").strip():
         out.append({"role": "user", "content": status.strip()})
     for msg in ordered[split:]:

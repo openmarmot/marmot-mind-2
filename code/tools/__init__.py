@@ -13,6 +13,16 @@ from .chat_history import (
     execute_read_chat,
     execute_search_chat,
 )
+from .mind_mail import (
+    _LIST_MINDS_TOOL,
+    _SEND_MIND_MESSAGE_TOOL,
+    _READ_MIND_MESSAGES_TOOL,
+    _SAVE_MIND_FILE_TOOL,
+    execute_list_minds,
+    execute_send_mind_message,
+    execute_read_mind_messages,
+    execute_save_mind_file,
+)
 from .mind_tools import (
     _SET_FOCUS_TOOL,
     _LOG_OBSERVATION_TOOL,
@@ -51,6 +61,10 @@ BASE_TOOLS = [
     _REMEMBER_TOOL,
     _READ_MEMORY_TOOL,
     _FORGET_TOOL,
+    _LIST_MINDS_TOOL,
+    _SEND_MIND_MESSAGE_TOOL,
+    _READ_MIND_MESSAGES_TOOL,
+    _SAVE_MIND_FILE_TOOL,
 ]
 WEB_SEARCH_TOOL = _WEB_SEARCH_TOOL
 
@@ -83,6 +97,10 @@ _TOOL_EXECUTORS: Dict[str, Callable] = {
     ),
     "read_memory": lambda ctx, args: execute_read_memory(ctx, args.get("title", "")),
     "forget": lambda ctx, args: execute_forget(ctx, args.get("title", "")),
+    "list_minds": lambda ctx, args: execute_list_minds(ctx),
+    "send_mind_message": lambda ctx, args: execute_send_mind_message(ctx, args),
+    "read_mind_messages": lambda ctx, args: execute_read_mind_messages(ctx, args),
+    "save_mind_file": lambda ctx, args: execute_save_mind_file(ctx, args),
 }
 
 

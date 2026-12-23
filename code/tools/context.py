@@ -9,6 +9,7 @@ class ToolContext:
         self.pending_images: list[dict] = []
         # Files and images queued onto the reply that ends this loop.
         self.outgoing: list[dict] = []
+        self.manager = None
 
     def take_pending_images(self) -> list[dict]:
         out = self.pending_images
