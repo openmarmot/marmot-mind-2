@@ -14,7 +14,8 @@ Open **http://127.0.0.1:5050/**
 
 - The left pane is your minds. Create one with **+**.
 - The main pane is that mind’s chat. The composer takes text, images, and other files (attach, paste, or drop).
-- **Settings** (the gear in the chat header) is that mind’s LLM mode, endpoint, context window, search key, uptime, and what it has been doing.
+- **Mind inbox** (the envelope in the chat header) shows messages between minds. Those messages stay out of the human chat.
+- **Settings** (the gear in the chat header) is that mind’s LLM mode, endpoint, context window, search key, mind-to-mind messaging toggle, uptime, and what it has been doing.
 - The gear at the bottom sets your name and the system-wide Auto LLM settings (routing mode and an ordered provider list) that Auto minds use live. A new mind starts on Auto.
 
 A mind does not think until it has an endpoint and a model and the loop is started. **Start** is in the header when the loop is off, and in settings.
@@ -37,8 +38,8 @@ One loop per mind:
 
 1. The prompt is a normal transcript. Your messages are user turns, timestamped in this computer’s local timezone. The mind’s earlier replies are assistant turns.
 2. Text the mind writes is delivered into the chat, including text written beside a tool call (posted immediately when the tool call arrives). The final assistant message with no tool call is delivered too, unless it only repeats that tool-call text. An empty final message sends nothing, unless `attach_file` queued a file for it.
-3. `attach_file` adds an image or file to that final reply. `look_at_image` shows the mind a picture. `read_chat` and `search_chat` prefix each message with `#<id>` so the mind can page earlier messages with `before_id`. `ask_llm` is a one-shot completion for summarizing or rewriting text, including files in `/workspace`, without putting that raw input in the main chat.
-4. `plan_next_wake` sets the next think (`delay_seconds`, or `at` in local time, from about 20 seconds up to a day). If it does not call that, the loop waits 5 minutes. A new message from you wakes it sooner.
+3. `attach_file` adds an image or file to that final reply. `look_at_image` shows the mind a picture. `read_chat` and `search_chat` prefix each message with `#<id>` so the mind can page earlier messages with `before_id`. `ask_llm` is a one-shot completion for summarizing or rewriting text, including files in `/workspace`, without putting that raw input in the main chat. `list_minds`, `send_mind_message`, `read_mind_messages`, and `save_mind_file` are the separate mind-to-mind inbox. A mind can turn that messaging off in settings.
+4. `plan_next_wake` sets the next think (`delay_seconds`, or `at` in local time, from about 20 seconds up to a day). If it does not call that, the loop waits 5 minutes unless a previously planned wake is still ahead. A new message from you wakes it sooner. A message from another mind wakes it only when the next scheduled wake is more than 5 minutes away.
 5. On a scheduled wake with nothing new from you, the runtime adds one `[runtime]` line. That line is the clock, not a person. The mind can use tools and stay quiet.
 6. Private notes (focus, goals, next steps, observations, memory pages) come back on the next loop. `run_terminal` is bash in that mind’s container, working directory `/workspace`.
 
@@ -93,7 +94,7 @@ MARMOT_SANDBOX=off ./start.sh
 
 `MARMOT_SANDBOX_NETWORK` is the hook for a network limit. Nothing sets it unless you do. Limits apply when the container is created. Remove the container (delete the mind) to pick up a new limit or a new image; a container that already exists is left as it is.
 
-Chat tools that only touch this mind’s database and notes (`read_chat`, `search_chat`, `plan_next_wake`, focus, goals, memory pages, and the rest of that family) stay in the harness. They do not enter the container.
+Chat tools that only touch this mind’s database and notes (`read_chat`, `search_chat`, `plan_next_wake`, focus, goals, memory pages, mind-to-mind mail, and the rest of that family) stay in the harness. They do not enter the container. Shared mind-mail files live under `data/shared/transfers/` on the host and are not mounted into any container.
 
 ## Tests
 

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
-<title>Marmot</title>
+<title>Marmot Mind 2</title>
 <style>
   :root {
     --bg: #121214;
@@ -199,7 +199,40 @@
     overflow: hidden;
   }
   .bar-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+  .inbox-btn { position: relative; }
+  .inbox-badge {
+    position: absolute; top: 2px; right: 2px;
+    min-width: 16px; height: 16px; padding: 0 4px;
+    border-radius: 999px; background: var(--accent); color: #121214;
+    font-size: 10px; font-weight: 700; line-height: 16px; text-align: center;
+  }
   .back { display: none; }
+  .inbox {
+    flex: 1; display: flex; flex-direction: column; min-height: 0;
+  }
+  .inbox-head {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; padding: 12px 16px 8px;
+  }
+  .inbox-head h2 { margin: 0; font-size: 16px; font-weight: 650; }
+  .inbox-note { margin: 0; padding: 0 16px 8px; color: var(--muted); font-size: 13px; }
+  .inbox-list {
+    flex: 1; overflow: auto; padding: 8px 16px 20px;
+    display: flex; flex-direction: column; gap: 12px; min-height: 0;
+  }
+  .mail {
+    background: #1a1a1e; border: 1px solid var(--line); border-radius: 14px;
+    padding: 12px 14px; display: flex; flex-direction: column; gap: 6px;
+  }
+  .mail.unread { border-color: #3d5a99; }
+  .mail-meta {
+    display: flex; justify-content: space-between; gap: 8px; align-items: baseline;
+    color: var(--faint); font-size: 12px;
+  }
+  .mail-who { color: var(--text); font-weight: 650; }
+  .mail-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .mail-thread { color: var(--faint); font-size: 12px; font-family: var(--mono); }
+  .mail .file { margin-top: 4px; }
 
   .thread {
     flex: 1; overflow: auto; padding: 20px 24px 12px;
@@ -605,7 +638,7 @@
 <div class="app" id="app">
   <aside class="sidebar">
     <div class="brand">
-      <h1>Marmot</h1>
+      <h1>Marmot Mind 2</h1>
       <button class="icon-btn" id="new-mind" type="button" aria-label="New mind" title="New mind" aria-expanded="false" aria-controls="create-form">
         <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
           <path d="M9 3v12M3 9h12" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
@@ -664,6 +697,13 @@
         </div>
         <div class="bar-actions">
           <button class="btn small" id="head-start" type="button" hidden>Start</button>
+          <button class="icon-btn inbox-btn" id="open-inbox" type="button" aria-label="Mind inbox" title="Mind inbox" aria-pressed="false">
+            <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+              <path d="M3 5.5h12v8.2a1.3 1.3 0 0 1-1.3 1.3H4.3A1.3 1.3 0 0 1 3 13.7V5.5z" stroke="currentColor" stroke-width="1.5"/>
+              <path d="M3 5.5L9 10l6-4.5" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+            </svg>
+            <span class="inbox-badge" id="inbox-badge" hidden>0</span>
+          </button>
           <button class="icon-btn" id="open-settings" type="button" aria-label="Mind settings" title="Mind settings">
             <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
               <circle cx="9" cy="9" r="2.2" stroke="currentColor" stroke-width="1.5"/>
@@ -673,8 +713,16 @@
         </div>
       </header>
       <div class="thread" id="thread" aria-label="Conversation"></div>
+      <div class="inbox" id="mind-inbox" hidden>
+        <div class="inbox-head">
+          <h2>Mind inbox</h2>
+          <button class="btn ghost small" id="close-inbox" type="button">Back to chat</button>
+        </div>
+        <p class="inbox-note">Messages between minds. These stay out of the human chat.</p>
+        <div class="inbox-list" id="inbox-list" aria-label="Mind-to-mind messages"></div>
+      </div>
       <button class="jump" id="jump" type="button" hidden>New messages</button>
-      <div class="composer-wrap">
+      <div class="composer-wrap" id="composer-wrap">
         <div class="pending" id="pending"></div>
         <form class="composer" id="composer">
           <button class="plus" id="attach" type="button" aria-label="Attach images or files">
@@ -761,6 +809,11 @@
           </label>
         </div>
         <div class="settings-group">
+          <h3>Mind messaging</h3>
+          <p class="muted" style="margin:0">When this is off, this mind cannot see, send, or receive messages from other minds. Other minds cannot see it either. Human chat is unchanged.</p>
+          <label class="check"><input id="m-messaging" type="checkbox" checked> Allow mind-to-mind messages</label>
+        </div>
+        <div class="settings-group">
           <h3>Web Search</h3>
           <p class="muted" style="margin:0">This mind’s Brave Search key. Auto and Manual do not change it.</p>
           <div class="field">Brave search key
@@ -813,6 +866,8 @@ const state = {
   pinned: true,
   unseen: 0,
   scrollMode: "",
+  inboxOpen: false,
+  inboxSig: "",
 };
 
 let drawerMind = "";
@@ -1091,7 +1146,7 @@ function updateChrome() {
   $("me-name").setAttribute("aria-label", me + ", edit your name");
   $("me-avatar").textContent = initial(me);
   $("me-avatar").style.background = colorFor(me);
-  document.title = m ? (m.username + " · Marmot") : "Marmot";
+  document.title = m ? (m.username + " · Marmot Mind 2") : "Marmot Mind 2";
   if (!m) {
     if (state.drawer === "mind") closeDrawer();
     return;
@@ -1115,6 +1170,17 @@ function updateChrome() {
   $("text").setAttribute("aria-label", "Message " + m.username);
   $("open-settings").title = m.username + "’s settings";
   $("open-settings").setAttribute("aria-label", m.username + "’s settings");
+  const unread = Number(m.mind_inbox_unread || 0);
+  const badge = $("inbox-badge");
+  badge.hidden = unread <= 0;
+  badge.textContent = unread > 99 ? "99+" : String(unread);
+  $("open-inbox").title = unread ? (m.username + "’s mind inbox, " + unread + " unread") : (m.username + "’s mind inbox");
+  $("open-inbox").setAttribute("aria-label", $("open-inbox").title);
+  $("open-inbox").setAttribute("aria-pressed", state.inboxOpen ? "true" : "false");
+  $("thread").hidden = state.inboxOpen;
+  $("mind-inbox").hidden = !state.inboxOpen;
+  $("composer-wrap").hidden = state.inboxOpen;
+  $("jump").hidden = state.inboxOpen || $("jump").hidden;
   if (state.drawer === "mind") {
     if (m.username !== drawerMind) fillMindDrawer(m, { force: true });
     else {
@@ -1221,6 +1287,44 @@ function sameIds(a, b) {
   if (!a || !b || a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
   return true;
+}
+
+function mailFileHtml(msg, att) {
+  const name = att.filename || att.name || "file";
+  const url = att.url || "";
+  return `<a class="file" href="${escapeHtml(url)}" download="${escapeHtml(name)}"><span class="file-ico">${fileIcon()}</span><span class="file-copy"><span class="file-name">${escapeHtml(name)}</span><span class="file-size">${formatBytes(att.bytes)}</span></span></a>`;
+}
+
+function renderMindInbox(messages) {
+  const el = $("inbox-list");
+  if (!messages.length) {
+    el.innerHTML = `<div class="thread-state"><p class="thread-title">No mind messages yet</p><p>When this mind writes to another mind, or hears from one, the exchange shows up here. It is not mixed into the human chat.</p></div>`;
+    return;
+  }
+  el.innerHTML = messages.map((msg) => {
+    const incoming = msg.direction === "in";
+    const who = incoming ? ("From " + (msg.sender || msg.peer)) : ("To " + (msg.recipient || msg.peer));
+    const unread = incoming && !msg.read_at;
+    const files = (msg.attachments || []).map((att) => mailFileHtml(msg, att)).join("");
+    const text = msg.text ? `<p class="mail-text">${escapeHtml(msg.text)}</p>` : "";
+    return `<article class="mail${unread ? " unread" : ""}">` +
+      `<div class="mail-meta"><span class="mail-who">${escapeHtml(who)}</span><time datetime="${escapeHtml(msg.created_at || "")}">${escapeHtml(fullStamp(msg.created_at))}</time></div>` +
+      `<div class="mail-thread">message ${escapeHtml(String(msg.id))} · thread ${escapeHtml(msg.thread_id || "")}${unread ? " · unread" : ""}</div>` +
+      text + files +
+      `</article>`;
+  }).join("");
+}
+
+async function loadMindInbox() {
+  const name = state.selected;
+  if (!name || !state.inboxOpen) return;
+  const data = await api(`/api/minds/${encodeURIComponent(name)}/mind-messages?limit=100`);
+  if (state.selected !== name || !state.inboxOpen) return;
+  const messages = data.messages || [];
+  const sig = JSON.stringify(messages.map((msg) => [msg.id, msg.read_at, msg.text, (msg.attachments || []).length]));
+  if (sig === state.inboxSig) return;
+  state.inboxSig = sig;
+  renderMindInbox(messages);
 }
 
 function renderThread() {
@@ -1768,6 +1872,7 @@ function fillMindDrawer(m, opts) {
   if (force || !sameMind || !mindFormBusy()) {
     const mode = m.config.llm_mode || "manual";
     fillMindLlmFields(m, mode);
+    $("m-messaging").checked = m.config.mind_messaging_enabled !== false;
     if (!$("m-brave").matches(":focus")) {
       $("m-brave").value = "";
       $("m-brave").placeholder = m.config.brave_api_key_set ? "Key saved — type to replace" : "optional";
@@ -1903,6 +2008,8 @@ async function selectMind(name) {
     state.loadError = "";
     state.pinned = true;
     state.unseen = 0;
+    state.inboxOpen = false;
+    state.inboxSig = "";
     updateJump();
   }
   state.selected = name;
@@ -2118,6 +2225,7 @@ function mindSaveBody(opts) {
     const brave = $("m-brave").value.trim();
     if (brave) body.brave_api_key = brave;
   }
+  body.mind_messaging_enabled = $("m-messaging").checked;
   if (mindSaver.savedMode === "manual" && mode === "auto") body.llm_mode = "manual";
   return body;
 }
@@ -2280,6 +2388,7 @@ function mindDifferFromSaved() {
     if ($("m-model").value !== (m.config.llm_model || "")) return true;
     if (String($("m-context").value || "").trim() !== savedContext) return true;
   }
+  if (Boolean(m.config.mind_messaging_enabled !== false) !== $("m-messaging").checked) return true;
   return Boolean($("m-brave").value.trim());
 }
 
@@ -2542,6 +2651,21 @@ $("m-brave-clear").addEventListener("click", () => {
 });
 $("m-mode-auto").addEventListener("change", () => { onMindModeChange().catch((err) => setSaveStatus("m-save-status", err.message, "error")); });
 $("m-mode-manual").addEventListener("change", () => { onMindModeChange().catch((err) => setSaveStatus("m-save-status", err.message, "error")); });
+$("m-messaging").addEventListener("change", () => {
+  mindSaver.dirty = true;
+  flushMindSave({ force: true }).catch((err) => setSaveStatus("m-save-status", err.message, "error"));
+});
+$("open-inbox").addEventListener("click", () => {
+  state.inboxOpen = !state.inboxOpen;
+  state.inboxSig = "";
+  updateChrome();
+  if (state.inboxOpen) loadMindInbox().catch((err) => toast(err.message));
+});
+$("close-inbox").addEventListener("click", () => {
+  state.inboxOpen = false;
+  updateChrome();
+  $("text").focus();
+});
 $("m-clear").addEventListener("click", async () => {
   const m = current();
   if (!m || !confirm("Clear this chat? Notes and memory stay.")) return;
@@ -2648,6 +2772,7 @@ async function tick() {
   try {
     await refreshMinds();
     await pollMessages();
+    if (state.inboxOpen) await loadMindInbox();
     if (state.drawer === "mind") await refreshContainer();
     setOffline("");
   } catch (err) {

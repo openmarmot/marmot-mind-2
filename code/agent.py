@@ -13,7 +13,7 @@ import requests
 import builtins
 
 from attachments import discard_uploads
-from clock import after_seconds_iso, format_duration, format_local, prompt_clock_line, utcnow, utcnow_iso
+from clock import after_seconds_iso, format_duration, format_local, prompt_clock_line, seconds_until, utcnow, utcnow_iso
 from context_budget import estimate_messages, fit_messages, reply_budget
 from personality import (
     REFLECTION_WAKE_ERROR,
@@ -24,6 +24,7 @@ from personality import (
     remember_personality,
     wake_reason_is_reflection,
 )
+from mind_mail import arriving_mind_mail_note, inbox_prompt_block
 from sandbox import configured_sandbox, sandbox_enabled
 from tools import (
     canonicalize_tool_name,
@@ -145,7 +146,7 @@ def build_notes(store, *, human_name: str, kept_ids=None, through_id=None) -> st
                 "That directory is the only host folder mounted into your Fedora container. "
                 "Chat uploads are files in /workspace/uploads/. You can read and change them from here. "
                 "Install tools with dnf install -y or pip install. They persist in the container. "
-                "You cannot see the host filesystem, this chat's database, or other minds."
+                "You cannot see the host filesystem, this chat's database, or another mind's workspace."
             )
         else:
             uploads = os.path.join(os.path.abspath(workspace), "uploads")
@@ -209,6 +210,9 @@ def build_status(
     wake_reason = _state_text(store.get_state("wake_reason"))
     if wake_reason:
         parts.append(f"Why this loop started: {wake_reason}")
+    planned = _future_wake_line(store)
+    if planned:
+        parts.append(planned)
     last_loop_at = store.get_state("last_loop_at") or ""
     last_loop_status = _state_text(store.get_state("last_loop_status"))
     if last_loop_status or last_loop_at:
@@ -294,8 +298,39 @@ def _apply_side_effects(store, name: str, args: dict):
         log(f"🧠 forgot: {title or '(empty)'}")
 
 
+def _future_wake_delta(store) -> float | None:
+    """Seconds until next_wake_after when that time is still ahead. Else None."""
+    nw = store.get_state("next_wake_after")
+    if not nw:
+        return None
+    delta = seconds_until(nw)
+    if delta is None or delta <= 0:
+        return None
+    return float(delta)
+
+
+def _future_wake_line(store) -> str:
+    """Status line for a wake that was already scheduled and is still ahead."""
+    if _future_wake_delta(store) is None:
+        return ""
+    nw = store.get_state("next_wake_after")
+    when = format_local(nw)
+    if not when:
+        return ""
+    reason = _state_text(store.get_state("next_wake_reason"))
+    line = f"Previously planned wake: {when}"
+    if reason:
+        line += f" ({reason})"
+    return line
+
+
 def _ensure_wake_plan(store, planned: bool, llm_ok: bool) -> None:
     if planned:
+        return
+    if _future_wake_delta(store) is not None:
+        # An early wake (human or mind mail) should not erase a later plan
+        # the mind already set. The status line names that earlier plan.
+        log("🧠 no plan_next_wake — keeping the wake already scheduled")
         return
     secs = _FALLBACK_WAKE_SECONDS
     store.set_state("next_wake_after", after_seconds_iso(secs))
@@ -404,7 +439,7 @@ def _llm_fields(llm: dict | None, store) -> tuple[str, str, int]:
     return llm_base, llm_model, max_context
 
 
-def run_think_loop(store, system_prompt: str, *, human_name: str, session_seconds: float, total_uptime: float, llm: dict | None = None, llm_resolver=None) -> str:
+def run_think_loop(store, system_prompt: str, *, human_name: str, session_seconds: float, total_uptime: float, llm: dict | None = None, llm_resolver=None, manager=None) -> str:
     token = set_log_name(store.username)
     try:
         return _run_think_loop(
@@ -414,12 +449,13 @@ def run_think_loop(store, system_prompt: str, *, human_name: str, session_second
             total_uptime=total_uptime,
             llm=llm,
             llm_resolver=llm_resolver,
+            manager=manager,
         )
     finally:
         reset_log_name(token)
 
 
-def _run_think_loop(store, system_prompt: str, *, human_name: str, session_seconds: float, total_uptime: float, llm: dict | None = None, llm_resolver=None) -> str:
+def _run_think_loop(store, system_prompt: str, *, human_name: str, session_seconds: float, total_uptime: float, llm: dict | None = None, llm_resolver=None, manager=None) -> str:
     llm_base, llm_model, max_context = _llm_fields(llm, store)
     if not llm_base or not llm_model:
         return "error: llm_base_url / llm_model not configured"
@@ -446,8 +482,12 @@ def _run_think_loop(store, system_prompt: str, *, human_name: str, session_secon
     shown_unseen = sum(1 for m in transcript if int(m["id"]) in unseen_ids)
     omitted = max(0, snap["unseen_count"] - shown_unseen)
 
+    unread_mail = store.unread_incoming_mind_messages()
+    shown_mail_ids = [int(m["id"]) for m in unread_mail]
+    mind_inbox = inbox_prompt_block(unread_mail)
+
     wake_line = None
-    if not any(int(m["id"]) in unseen_ids for m in transcript):
+    if not any(int(m["id"]) in unseen_ids for m in transcript) and not unread_mail:
         reason = _state_text(store.get_state("wake_reason")) or "Scheduled wake"
         wake_line = runtime_wake_line(reason)
 
@@ -475,6 +515,7 @@ def _run_think_loop(store, system_prompt: str, *, human_name: str, session_secon
         human_name=human_name,
         wake_line=wake_line,
         status=status,
+        mind_inbox=mind_inbox,
     )
 
     brave_key = store.get_config("brave_api_key") or ""
@@ -486,6 +527,7 @@ def _run_think_loop(store, system_prompt: str, *, human_name: str, session_secon
     ctx.human_name = human_name
     ctx.mind_name = store.username
     ctx.sandbox = configured_sandbox()
+    ctx.manager = manager
     ctx.llm = {
         "llm_base_url": llm_base,
         "llm_model": llm_model,
@@ -513,6 +555,18 @@ def _run_think_loop(store, system_prompt: str, *, human_name: str, session_secon
                 log(f"🧠 human message arrived mid-loop {ids}")
                 messages.extend(arriving_human_messages(fresh, human_name=human_name))
                 inject_after = max(int(m["id"]) for m in fresh)
+            fresh_mail = [
+                m for m in store.unread_incoming_mind_messages()
+                if int(m["id"]) not in shown_mail_ids
+            ]
+            if fresh_mail:
+                ids = ", ".join(str(m["id"]) for m in fresh_mail)
+                log(f"🧠 mind message arrived mid-loop {ids}")
+                messages.append({"role": "user", "content": arriving_mind_mail_note()})
+                block = inbox_prompt_block(fresh_mail)
+                if block:
+                    messages.append({"role": "user", "content": block})
+                shown_mail_ids.extend(int(m["id"]) for m in fresh_mail)
         if llm_resolver is not None:
             try:
                 chosen = llm_resolver()
@@ -593,6 +647,10 @@ def _run_think_loop(store, system_prompt: str, *, human_name: str, session_secon
                     log(f"  🔧 ask_llm: {_str_arg(safe_args, 'prompt')[:80]}")
                 elif name == "search_chat":
                     log(f"  🔧 search_chat: {_str_arg(safe_args, 'query')[:80]}")
+                elif name == "send_mind_message":
+                    log(f"  🔧 send_mind_message: {_str_arg(safe_args, 'to')[:40]}")
+                elif name == "save_mind_file":
+                    log(f"  🔧 save_mind_file: {_str_arg(safe_args, 'filename')[:80]}")
                 else:
                     log(f"  🔧 {name}")
                 if args_err is not None:
@@ -646,6 +704,8 @@ def _run_think_loop(store, system_prompt: str, *, human_name: str, session_secon
         # inject_after moves when a line is shown. A later failed call sets
         # llm_ok false and leaves every id from this tick unseen.
         store.set_state("last_seen_message_id", max(last_seen, start_latest, inject_after))
+        if shown_mail_ids:
+            store.mark_mind_messages_read(shown_mail_ids)
         if reflect:
             # The ask was delivered. Do not repeat it on the next wake.
             store.set_state("last_reflection_at", utcnow_iso())
