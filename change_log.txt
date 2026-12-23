@@ -1,4 +1,8 @@
 -----------------------
+december 23 2026
+- auto llm settings now keep an ordered provider list and a routing mode. first healthy tries each provider in order and uses the first one whose health check passes. a blank health url counts as available. listing minds does not run those checks. a settings.json that still has a single endpoint is treated as one provider
+
+-----------------------
 december 22 2026
 - restarting a mind waits until its next_wake_after instead of ticking immediately. an unread human message still wakes it at once
 - mind containers are created with --init. pid 1 is the runtime init and reaps exited tool processes. sleep infinity only keeps the container running. without an init, each docker exec stayed a zombie under sleep, and the watchdog container filled its 512 task cap until every fork failed

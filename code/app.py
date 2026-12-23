@@ -15,6 +15,16 @@ from werkzeug.serving import WSGIRequestHandler
 
 from attachments import MAX_IMAGE_BYTES, discard_uploads, store_uploads
 from clock import zone_label, zone_name
+from llm_auto import (
+    apply_legacy_llm_fields,
+    auto_llm_mode,
+    check_providers_health,
+    first_configured_provider,
+    migrate_settings,
+    parse_auto_llm_mode,
+    parse_providers_payload,
+    public_auto_settings,
+)
 from minds import MindManager, valid_username
 from sandbox import describe_sandbox, mind_container_status
 
@@ -50,7 +60,7 @@ def _fix_url(u: str) -> str:
     return u.rstrip("/")
 
 
-def _read_settings() -> dict:
+def _read_settings_file() -> dict:
     try:
         with open(_settings_path, "r", encoding="utf-8") as f:
             data = json.load(f)
@@ -59,6 +69,17 @@ def _read_settings() -> dict:
     except Exception:
         pass
     return {}
+
+
+def _read_settings() -> dict:
+    raw = _read_settings_file()
+    data, changed = migrate_settings(raw)
+    if changed and _settings_path and os.path.isfile(_settings_path):
+        try:
+            _write_settings(data)
+        except Exception:
+            pass
+    return data
 
 
 def _write_settings(data: dict) -> None:
@@ -109,15 +130,33 @@ def _display_name(data: dict | None = None) -> str:
 
 def _public_settings(data: dict | None = None) -> dict:
     data = _read_settings() if data is None else data
+    auto = public_auto_settings(data)
     return {
         "display_name": _display_name(data),
-        "llm_base_url": data.get("llm_base_url") or "",
-        "llm_model": data.get("llm_model") or "",
-        "max_context": _public_max_context(data.get("max_context")),
+        "auto_llm_mode": auto["auto_llm_mode"],
+        "auto_providers": auto["auto_providers"],
+        "llm_base_url": auto["llm_base_url"],
+        "llm_model": auto["llm_model"],
+        "max_context": auto["max_context"],
         "brave_api_key_set": bool(data.get("brave_api_key")),
         "time_zone": zone_name(),
         "time_zone_label": zone_label(),
     }
+
+
+def _sync_legacy_llm_keys(data: dict) -> None:
+    primary = first_configured_provider(data)
+    if primary:
+        data["llm_base_url"] = primary["llm_base_url"]
+        data["llm_model"] = primary["llm_model"]
+        if primary.get("max_context"):
+            data["max_context"] = primary["max_context"]
+        else:
+            data.pop("max_context", None)
+    else:
+        data.pop("llm_base_url", None)
+        data.pop("llm_model", None)
+        data.pop("max_context", None)
 
 
 def _parse_llm_mode(value):
@@ -213,21 +252,41 @@ def create_app(data_dir: str | None = None) -> Flask:
             return jsonify({"error": "JSON object body required"}), 400
         data = _read_settings()
 
-        def setter(key, value):
-            if value is None:
-                data.pop(key, None)
-            else:
-                data[key] = value
-
         try:
-            _apply_llm_fields(setter, body)
+            data, _ = migrate_settings(data)
+            if "auto_llm_mode" in body:
+                data["auto_llm_mode"] = parse_auto_llm_mode(body.get("auto_llm_mode"))
+            else:
+                data["auto_llm_mode"] = auto_llm_mode(data)
+            if "auto_providers" in body:
+                data["auto_providers"] = parse_providers_payload(
+                    body.get("auto_providers"),
+                    parse_context=_parse_max_context,
+                )
+            elif any(key in body for key in ("llm_base_url", "llm_model", "max_context")):
+                apply_legacy_llm_fields(data, body, parse_context=_parse_max_context)
+            if "brave_api_key" in body:
+                key = (body.get("brave_api_key") or "").strip()
+                if key:
+                    data["brave_api_key"] = key
+                else:
+                    data.pop("brave_api_key", None)
         except ValueError as e:
             return jsonify({"error": str(e)}), 400
         if "display_name" in body:
             name = (body.get("display_name") or "").strip()[:40]
             data["display_name"] = name or "You"
+        _sync_legacy_llm_keys(data)
         _write_settings(data)
         return jsonify({"ok": True, "settings": _public_settings(data)})
+
+    @app.get("/api/settings/providers/health")
+    def api_settings_providers_health():
+        data = _read_settings()
+        return jsonify({
+            "auto_llm_mode": auto_llm_mode(data),
+            "providers": check_providers_health(data),
+        })
 
     @app.get("/api/minds")
     def api_minds():
@@ -241,13 +300,14 @@ def create_app(data_dir: str | None = None) -> Flask:
         if err:
             return jsonify({"error": err if username else "name required"}), 400
         settings = _read_settings()
+        primary = first_configured_provider(settings) or {}
         try:
             rt = _minds.create(
                 username,
-                llm_base_url=settings.get("llm_base_url") or None,
-                llm_model=settings.get("llm_model") or None,
+                llm_base_url=primary.get("llm_base_url") or None,
+                llm_model=primary.get("llm_model") or None,
                 brave_api_key=settings.get("brave_api_key") or None,
-                max_context=_public_max_context(settings.get("max_context")),
+                max_context=_public_max_context(primary.get("max_context")),
             )
         except ValueError as e:
             return jsonify({"error": str(e)}), 400
@@ -477,13 +537,6 @@ def main():
 
     if args.llm_url or args.llm_model or args.max_context:
         data = _read_settings()
-
-        def setter(key, value):
-            if value is None:
-                data.pop(key, None)
-            else:
-                data[key] = value
-
         fields = {}
         if args.llm_url:
             fields["llm_base_url"] = args.llm_url
@@ -491,18 +544,25 @@ def main():
             fields["llm_model"] = args.llm_model
         if args.max_context:
             fields["max_context"] = args.max_context
-        _apply_llm_fields(setter, fields)
+        try:
+            apply_legacy_llm_fields(data, fields, parse_context=_parse_max_context)
+        except ValueError as e:
+            print(e)
+            sys.exit(2)
+        data["auto_llm_mode"] = auto_llm_mode(data)
+        _sync_legacy_llm_keys(data)
         _write_settings(data)
 
     if args.create:
         settings = _read_settings()
+        primary = first_configured_provider(settings) or {}
         try:
             rt = _minds.create(
                 args.create,
-                llm_base_url=settings.get("llm_base_url") or None,
-                llm_model=settings.get("llm_model") or None,
+                llm_base_url=primary.get("llm_base_url") or None,
+                llm_model=primary.get("llm_model") or None,
                 brave_api_key=settings.get("brave_api_key") or None,
-                max_context=_public_max_context(settings.get("max_context")),
+                max_context=_public_max_context(primary.get("max_context")),
             )
         except (ValueError, FileExistsError) as e:
             print(e)

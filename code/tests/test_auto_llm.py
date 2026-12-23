@@ -58,6 +58,8 @@ class AutoModeRuntimeTests(unittest.TestCase):
             "llm_base_url": "http://auto.example/v1",
             "llm_model": "auto-model",
             "max_context": 32000,
+            "auto_llm_mode": "first_healthy",
+            "provider_count": 1,
         })
         # Editing the global settings reaches the mind without touching its store.
         self.globals["llm_model"] = "auto-model-2"
@@ -171,6 +173,8 @@ class AutoModeApiTests(unittest.TestCase):
             "llm_base_url": "http://127.0.0.1:8000/v1",
             "llm_model": "demo",
             "max_context": 32000,
+            "auto_llm_mode": "first_healthy",
+            "provider_count": 1,
         })
         self.assertTrue(mind["llm_ready"])
         # A later global edit changes the effective settings, not the stored ones.

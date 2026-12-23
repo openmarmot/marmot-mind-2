@@ -392,21 +392,7 @@ def _extract_llm_message(data) -> tuple[dict | None, str | None]:
     return msg, None
 
 
-def run_think_loop(store, system_prompt: str, *, human_name: str, session_seconds: float, total_uptime: float, llm: dict | None = None) -> str:
-    token = set_log_name(store.username)
-    try:
-        return _run_think_loop(
-            store, system_prompt,
-            human_name=human_name,
-            session_seconds=session_seconds,
-            total_uptime=total_uptime,
-            llm=llm,
-        )
-    finally:
-        reset_log_name(token)
-
-
-def _run_think_loop(store, system_prompt: str, *, human_name: str, session_seconds: float, total_uptime: float, llm: dict | None = None) -> str:
+def _llm_fields(llm: dict | None, store) -> tuple[str, str, int]:
     if llm is None:
         llm_base = (store.get_config("llm_base_url") or "").rstrip("/")
         llm_model = store.get_config("llm_model") or ""
@@ -415,6 +401,26 @@ def _run_think_loop(store, system_prompt: str, *, human_name: str, session_secon
         llm_base = (llm.get("llm_base_url") or "").rstrip("/")
         llm_model = llm.get("llm_model") or ""
         max_context = _coerce_max_context(llm.get("max_context"))
+    return llm_base, llm_model, max_context
+
+
+def run_think_loop(store, system_prompt: str, *, human_name: str, session_seconds: float, total_uptime: float, llm: dict | None = None, llm_resolver=None) -> str:
+    token = set_log_name(store.username)
+    try:
+        return _run_think_loop(
+            store, system_prompt,
+            human_name=human_name,
+            session_seconds=session_seconds,
+            total_uptime=total_uptime,
+            llm=llm,
+            llm_resolver=llm_resolver,
+        )
+    finally:
+        reset_log_name(token)
+
+
+def _run_think_loop(store, system_prompt: str, *, human_name: str, session_seconds: float, total_uptime: float, llm: dict | None = None, llm_resolver=None) -> str:
+    llm_base, llm_model, max_context = _llm_fields(llm, store)
     if not llm_base or not llm_model:
         return "error: llm_base_url / llm_model not configured"
 
@@ -484,6 +490,7 @@ def _run_think_loop(store, system_prompt: str, *, human_name: str, session_secon
 
     turn = 0
     llm_ok = False
+    fail_detail = ""
     planned_wake = False
     hit_step_limit = False
     used: list[str] = []
@@ -500,6 +507,23 @@ def _run_think_loop(store, system_prompt: str, *, human_name: str, session_secon
                 log(f"🧠 human message arrived mid-loop {ids}")
                 messages.extend(arriving_human_messages(fresh, human_name=human_name))
                 inject_after = max(int(m["id"]) for m in fresh)
+        if llm_resolver is not None:
+            try:
+                chosen = llm_resolver()
+            except Exception as e:
+                log("LLM resolver exception:", e)
+                chosen = None
+            if not chosen:
+                log("🧠 no healthy auto provider")
+                llm_ok = False
+                fail_detail = "no healthy auto provider"
+                break
+            llm_base, llm_model, max_context = _llm_fields(chosen, store)
+            if not llm_base or not llm_model:
+                log("🧠 no healthy auto provider")
+                llm_ok = False
+                fail_detail = "no healthy auto provider"
+                break
         if max_context:
             messages, budget_notes = fit_messages(messages, max_context, tools=tools)
             for note in budget_notes:
@@ -632,6 +656,8 @@ def _run_think_loop(store, system_prompt: str, *, human_name: str, session_secon
         status += " tools=" + ",".join(tool_names)
     if not llm_ok:
         status += " llm_failed"
+        if fail_detail:
+            status += ": " + fail_detail
     if hit_step_limit:
         status += " step_limit"
     if not planned_wake:

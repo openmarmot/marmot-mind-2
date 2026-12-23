@@ -12,6 +12,13 @@ import time
 
 from agent import log, reset_log_name, run_think_loop, set_log_name
 from clock import seconds_until, utcnow_iso
+from llm_auto import (
+    NO_HEALTHY_PROVIDER,
+    auto_llm_ready,
+    configured_providers,
+    effective_auto_llm,
+    resolve_auto_llm,
+)
 from personality import next_reflection_at
 from sandbox import SandboxError, configured_sandbox
 from storage import MindStore, list_usernames
@@ -127,11 +134,7 @@ class MindRuntime:
                 data = self.settings_getter() or {}
             except Exception:
                 data = {}
-            return {
-                "llm_base_url": _text_setting(data.get("llm_base_url")),
-                "llm_model": _text_setting(data.get("llm_model")),
-                "max_context": _coerce_max_context(data.get("max_context")),
-            }
+            return effective_auto_llm(data)
         return {
             "llm_base_url": _text_setting(self.store.get_config("llm_base_url")),
             "llm_model": _text_setting(self.store.get_config("llm_model")),
@@ -139,8 +142,27 @@ class MindRuntime:
         }
 
     def llm_ready(self) -> bool:
+        if self.llm_mode() == "auto":
+            try:
+                data = self.settings_getter() or {}
+            except Exception:
+                data = {}
+            return auto_llm_ready(data)
         eff = self.effective_llm()
         return bool(eff["llm_base_url"] and eff["llm_model"])
+
+    def _settings_data(self) -> dict:
+        try:
+            data = self.settings_getter() or {}
+        except Exception:
+            data = {}
+        return data if isinstance(data, dict) else {}
+
+    def resolve_call_llm(self) -> dict | None:
+        """LLM for the next model call. Auto may health-check providers."""
+        if self.llm_mode() != "auto":
+            return self.effective_llm()
+        return resolve_auto_llm(self._settings_data())
 
     def on_human_message(self) -> None:
         """Wake so this mind can read a new human message.
@@ -201,6 +223,35 @@ class MindRuntime:
         if delta > 0:
             self.store.add_uptime(delta)
 
+    def _run_tick_llm(self) -> str:
+        llm = None
+        llm_resolver = None
+        if self.llm_mode() == "auto":
+            data = self._settings_data()
+            if configured_providers(data):
+                llm = resolve_auto_llm(data)
+                if llm is None:
+                    status = f"llm_failed: {NO_HEALTHY_PROVIDER}"
+                    self.store.set_state("last_loop_status", status)
+                    self.store.set_state("last_loop_at", utcnow_iso())
+                    self.store.add_activity("loop", "No healthy Auto provider.")
+                    log(f"🧠 {status}")
+                    return status
+                llm_resolver = self.resolve_call_llm
+            else:
+                llm = self.effective_llm()
+        else:
+            llm = self.effective_llm()
+        return run_think_loop(
+            self.store,
+            self.system_prompt,
+            human_name=self._human_name(),
+            session_seconds=max(0.0, time.monotonic() - self._session_mark) if self.loop_running else 0.0,
+            total_uptime=float(self.store.get_state("uptime_seconds") or 0) + self._uptime_pending(),
+            llm=llm,
+            llm_resolver=llm_resolver,
+        )
+
     def run_tick(
         self,
         reason: str | None = None,
@@ -212,14 +263,7 @@ class MindRuntime:
                 self.store.set_state("wake_reason", reason)
             self.thinking = True
             try:
-                status = run_think_loop(
-                    self.store,
-                    self.system_prompt,
-                    human_name=self._human_name(),
-                    session_seconds=max(0.0, time.monotonic() - self._session_mark) if self.loop_running else 0.0,
-                    total_uptime=float(self.store.get_state("uptime_seconds") or 0) + self._uptime_pending(),
-                    llm=self.effective_llm(),
-                )
+                status = self._run_tick_llm()
             finally:
                 self.thinking = False
         self._flush_uptime()
