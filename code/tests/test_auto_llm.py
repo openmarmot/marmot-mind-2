@@ -220,6 +220,58 @@ class AutoModeApiTests(unittest.TestCase):
         self.assertEqual(resp.get_json()["mind"]["config"]["llm_model"], "manual-model")
         self.assertTrue(resp.get_json()["mind"]["config"]["brave_api_key_set"])
 
+    def test_manual_auto_manual_roundtrip_preserves_mind_db(self):
+        self.client.post("/api/settings", json={
+            "llm_base_url": "http://auto.example/v1",
+            "llm_model": "auto-model",
+            "max_context": 32000,
+        })
+        self._create()
+        self.client.post("/api/minds/Ada/config", json={"llm_mode": "manual"})
+        self.client.post("/api/minds/Ada/config", json={
+            "llm_base_url": "http://manual.example/v1",
+            "llm_model": "manual-model",
+            "max_context": 8000,
+        })
+        # Switching to auto, even if the client also sends the live auto values,
+        # must leave the stored manual copy alone.
+        resp = self.client.post("/api/minds/Ada/config", json={
+            "llm_mode": "auto",
+            "llm_base_url": "http://auto.example/v1",
+            "llm_model": "auto-model",
+            "max_context": 32000,
+        })
+        self.assertEqual(resp.status_code, 200)
+        mind = resp.get_json()["mind"]["config"]
+        self.assertEqual(mind["llm_mode"], "auto")
+        self.assertEqual(mind["llm_base_url"], "http://manual.example/v1")
+        self.assertEqual(mind["llm_model"], "manual-model")
+        self.assertEqual(mind["max_context"], 8000)
+        self.assertEqual(mind["effective_llm"]["llm_model"], "auto-model")
+        store = MindStore(os.path.join(self.tmp.name, "minds"), "Ada")
+        self.assertEqual(store.get_config("llm_mode"), "auto")
+        self.assertEqual(store.get_config("llm_base_url"), "http://manual.example/v1")
+        self.assertEqual(store.get_config("llm_model"), "manual-model")
+        self.assertEqual(store.get_config("max_context"), 8000)
+        # Brave key can change while on auto without touching the manual LLM copy.
+        resp = self.client.post("/api/minds/Ada/config", json={"brave_api_key": "brave-roundtrip"})
+        self.assertTrue(resp.get_json()["mind"]["config"]["brave_api_key_set"])
+        self.assertEqual(store.get_config("brave_api_key"), "brave-roundtrip")
+        self.assertEqual(store.get_config("llm_base_url"), "http://manual.example/v1")
+        self.assertEqual(store.get_config("llm_model"), "manual-model")
+        self.assertEqual(store.get_config("max_context"), 8000)
+        resp = self.client.post("/api/minds/Ada/config", json={"llm_mode": "manual"})
+        mind = resp.get_json()["mind"]["config"]
+        self.assertEqual(mind["llm_mode"], "manual")
+        self.assertEqual(mind["effective_llm"], {
+            "llm_base_url": "http://manual.example/v1",
+            "llm_model": "manual-model",
+            "max_context": 8000,
+        })
+        self.assertEqual(store.get_config("llm_mode"), "manual")
+        self.assertEqual(store.get_config("llm_model"), "manual-model")
+        self.assertEqual(store.get_config("brave_api_key"), "brave-roundtrip")
+
     def test_invalid_mode_is_rejected(self):
         self._create()
         self.assertEqual(

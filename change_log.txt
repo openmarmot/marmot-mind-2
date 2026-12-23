@@ -1,6 +1,7 @@
 -----------------------
 december 22 2026
 - mind containers are created with --init. pid 1 is the runtime init and reaps exited tool processes. sleep infinity only keeps the container running. without an init, each docker exec stayed a zombie under sleep, and the watchdog container filled its 512 task cap until every fork failed
+- settings auto-save, and the save button is gone. a saving / saved line shows the result. the brave key sits in its own web search group. switching a mind to auto keeps its manual llm fields, greyed out, instead of replacing them with the system-wide values
 
 -----------------------
 december 21 2026
