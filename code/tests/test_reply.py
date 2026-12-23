@@ -1,9 +1,11 @@
 import tempfile
 import unittest
 from datetime import timedelta
+from unittest import mock
 
+import agent
 from agent import build_notes, build_status, final_reply_text
-from clock import utcnow
+from clock import after_seconds_iso, format_local, utcnow
 from context_budget import reply_budget
 from personality import (
     anchor_reflection,
@@ -73,6 +75,7 @@ class NotesSplitTests(unittest.TestCase):
         self.assertTrue(status.startswith("Current time:"))
         self.assertIn("Uptime:", status)
         self.assertIn("Why this loop started: message from the human", status)
+        self.assertNotIn("Previously planned wake:", status)
         self.assertIn("Previous loop:", status)
         self.assertIn("Earlier messages exist", status)
         self.assertIn("Human messages that scrolled out are in the notes", status)
@@ -176,3 +179,147 @@ class ReflectionTests(unittest.TestCase):
         self.assertFalse(wake_reason_is_reflection("Check Luna's reply and the rare burn"))
         self.assertFalse(wake_reason_is_reflection("reflect on the rare burn rate"))
         self.assertFalse(wake_reason_is_reflection(""))
+
+
+def _ok_reply():
+    resp = mock.MagicMock()
+    resp.status_code = 200
+    resp.text = ""
+    resp.json.return_value = {
+        "choices": [{"message": {"role": "assistant", "content": ""}}],
+    }
+    return resp
+
+
+class PreviouslyPlannedWakeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = MindStore(self.tmp.name, "ada")
+        self.store.set_config("llm_base_url", "http://127.0.0.1:8000/v1")
+        self.store.set_config("llm_model", "test-model")
+
+    def _status(self):
+        return build_status(
+            self.store,
+            session_seconds=10,
+            total_uptime=10,
+            earlier=False,
+            unseen_omitted=0,
+        )
+
+    def test_status_names_a_still_future_planned_wake(self):
+        when = after_seconds_iso(3600)
+        self.store.set_state("wake_reason", "message from mind bea")
+        self.store.set_state("next_wake_after", when)
+        self.store.set_state("next_wake_reason", "check the oven")
+        status = self._status()
+        self.assertIn("Why this loop started: message from mind bea", status)
+        self.assertIn("Previously planned wake: " + format_local(when), status)
+        self.assertIn("(check the oven)", status)
+
+    def test_status_omits_a_past_or_missing_planned_wake(self):
+        self.store.set_state("wake_reason", "message from the human")
+        self.assertNotIn("Previously planned wake:", self._status())
+        past = (utcnow() - timedelta(minutes=5)).isoformat()
+        self.store.set_state("next_wake_after", past)
+        self.store.set_state("next_wake_reason", "already due")
+        status = self._status()
+        self.assertNotIn("Previously planned wake:", status)
+        self.assertNotIn("already due", status)
+        self.store.set_state("next_wake_after", "not-a-timestamp")
+        self.assertNotIn("Previously planned wake:", self._status())
+
+    def test_missing_plan_keeps_a_still_future_wake(self):
+        when = after_seconds_iso(3600)
+        self.store.set_state("next_wake_after", when)
+        self.store.set_state("next_wake_reason", "check the oven")
+        self.store.set_state("wake_reason", "message from the human")
+        with mock.patch("agent.requests.post", return_value=_ok_reply()):
+            status = agent.run_think_loop(
+                self.store,
+                "You are a mind.",
+                human_name="Andrew",
+                session_seconds=10,
+                total_uptime=10,
+            )
+        self.assertIn("no_wake_plan", status)
+        self.assertEqual(self.store.get_state("next_wake_after"), when)
+        self.assertEqual(self.store.get_state("next_wake_reason"), "check the oven")
+
+    def test_missing_plan_falls_back_when_the_wake_is_due_or_missing(self):
+        past = (utcnow() - timedelta(seconds=5)).isoformat()
+        self.store.set_state("next_wake_after", past)
+        self.store.set_state("next_wake_reason", "check the oven")
+        with mock.patch("agent.requests.post", return_value=_ok_reply()):
+            agent.run_think_loop(
+                self.store,
+                "You are a mind.",
+                human_name="Andrew",
+                session_seconds=10,
+                total_uptime=10,
+            )
+        self.assertNotEqual(self.store.get_state("next_wake_after"), past)
+        self.assertIn("fallback 300s", self.store.get_state("next_wake_reason") or "")
+
+        self.store.set_state("next_wake_after", None)
+        self.store.set_state("next_wake_reason", None)
+        with mock.patch("agent.requests.post", return_value=_ok_reply()):
+            agent.run_think_loop(
+                self.store,
+                "You are a mind.",
+                human_name="Andrew",
+                session_seconds=10,
+                total_uptime=10,
+            )
+        self.assertTrue(self.store.get_state("next_wake_after"))
+        self.assertIn("fallback 300s", self.store.get_state("next_wake_reason") or "")
+
+    def test_failed_tick_keeps_a_future_wake_and_falls_back_when_due(self):
+        when = after_seconds_iso(1800)
+        self.store.set_state("next_wake_after", when)
+        self.store.set_state("next_wake_reason", "later")
+        self.store.add_message("human", "are you there?")
+        with mock.patch("agent.requests.post", side_effect=RuntimeError("down")):
+            status = agent.run_think_loop(
+                self.store,
+                "You are a mind.",
+                human_name="Andrew",
+                session_seconds=10,
+                total_uptime=10,
+            )
+        self.assertIn("llm_failed", status)
+        self.assertEqual(self.store.get_state("next_wake_after"), when)
+        self.assertEqual(self.store.get_state("next_wake_reason"), "later")
+        # minds.py still retries an unread human message in 30s after a failed tick.
+        self.assertEqual(self.store.get_state("last_seen_message_id") or 0, 0)
+
+        past = (utcnow() - timedelta(seconds=2)).isoformat()
+        self.store.set_state("next_wake_after", past)
+        self.store.set_state("next_wake_reason", "due")
+        with mock.patch("agent.requests.post", side_effect=RuntimeError("down")):
+            status = agent.run_think_loop(
+                self.store,
+                "You are a mind.",
+                human_name="Andrew",
+                session_seconds=10,
+                total_uptime=10,
+            )
+        self.assertIn("llm_failed", status)
+        self.assertNotEqual(self.store.get_state("next_wake_after"), past)
+        self.assertIn("LLM call failed", self.store.get_state("next_wake_reason") or "")
+
+    def test_ensure_wake_plan_preserves_or_falls_back_directly(self):
+        when = after_seconds_iso(900)
+        self.store.set_state("next_wake_after", when)
+        self.store.set_state("next_wake_reason", "keep me")
+        agent._ensure_wake_plan(self.store, planned=False, llm_ok=True)
+        self.assertEqual(self.store.get_state("next_wake_after"), when)
+        self.assertEqual(self.store.get_state("next_wake_reason"), "keep me")
+        agent._ensure_wake_plan(self.store, planned=True, llm_ok=True)
+        self.assertEqual(self.store.get_state("next_wake_after"), when)
+
+        self.store.set_state("next_wake_after", "bogus")
+        agent._ensure_wake_plan(self.store, planned=False, llm_ok=False)
+        self.assertNotEqual(self.store.get_state("next_wake_after"), "bogus")
+        self.assertIn("fallback 300s (LLM call failed)", self.store.get_state("next_wake_reason") or "")

@@ -13,7 +13,7 @@ import requests
 import builtins
 
 from attachments import discard_uploads
-from clock import after_seconds_iso, format_duration, format_local, prompt_clock_line, utcnow, utcnow_iso
+from clock import after_seconds_iso, format_duration, format_local, prompt_clock_line, seconds_until, utcnow, utcnow_iso
 from context_budget import estimate_messages, fit_messages, reply_budget
 from personality import (
     REFLECTION_WAKE_ERROR,
@@ -210,6 +210,9 @@ def build_status(
     wake_reason = _state_text(store.get_state("wake_reason"))
     if wake_reason:
         parts.append(f"Why this loop started: {wake_reason}")
+    planned = _future_wake_line(store)
+    if planned:
+        parts.append(planned)
     last_loop_at = store.get_state("last_loop_at") or ""
     last_loop_status = _state_text(store.get_state("last_loop_status"))
     if last_loop_status or last_loop_at:
@@ -295,8 +298,39 @@ def _apply_side_effects(store, name: str, args: dict):
         log(f"🧠 forgot: {title or '(empty)'}")
 
 
+def _future_wake_delta(store) -> float | None:
+    """Seconds until next_wake_after when that time is still ahead. Else None."""
+    nw = store.get_state("next_wake_after")
+    if not nw:
+        return None
+    delta = seconds_until(nw)
+    if delta is None or delta <= 0:
+        return None
+    return float(delta)
+
+
+def _future_wake_line(store) -> str:
+    """Status line for a wake that was already scheduled and is still ahead."""
+    if _future_wake_delta(store) is None:
+        return ""
+    nw = store.get_state("next_wake_after")
+    when = format_local(nw)
+    if not when:
+        return ""
+    reason = _state_text(store.get_state("next_wake_reason"))
+    line = f"Previously planned wake: {when}"
+    if reason:
+        line += f" ({reason})"
+    return line
+
+
 def _ensure_wake_plan(store, planned: bool, llm_ok: bool) -> None:
     if planned:
+        return
+    if _future_wake_delta(store) is not None:
+        # An early wake (human or mind mail) should not erase a later plan
+        # the mind already set. The status line names that earlier plan.
+        log("🧠 no plan_next_wake — keeping the wake already scheduled")
         return
     secs = _FALLBACK_WAKE_SECONDS
     store.set_state("next_wake_after", after_seconds_iso(secs))
