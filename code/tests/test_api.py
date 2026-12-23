@@ -234,6 +234,8 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(page.status_code, 200)
         html = page.get_data(as_text=True)
         self.assertIn("Create a mind", html)
+        self.assertIn("<title>Marmot Mind 2</title>", html)
+        self.assertIn("<h1>Marmot Mind 2</h1>", html)
         self.assertIn("Mind settings", html)
         self.assertIn("Message", html)
         self.assertIn("this computer's clock", html)

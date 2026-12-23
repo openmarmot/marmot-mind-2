@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
-<title>Marmot</title>
+<title>Marmot Mind 2</title>
 <style>
   :root {
     --bg: #121214;
@@ -638,7 +638,7 @@
 <div class="app" id="app">
   <aside class="sidebar">
     <div class="brand">
-      <h1>Marmot</h1>
+      <h1>Marmot Mind 2</h1>
       <button class="icon-btn" id="new-mind" type="button" aria-label="New mind" title="New mind" aria-expanded="false" aria-controls="create-form">
         <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
           <path d="M9 3v12M3 9h12" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
@@ -1146,7 +1146,7 @@ function updateChrome() {
   $("me-name").setAttribute("aria-label", me + ", edit your name");
   $("me-avatar").textContent = initial(me);
   $("me-avatar").style.background = colorFor(me);
-  document.title = m ? (m.username + " · Marmot") : "Marmot";
+  document.title = m ? (m.username + " · Marmot Mind 2") : "Marmot Mind 2";
   if (!m) {
     if (state.drawer === "mind") closeDrawer();
     return;
