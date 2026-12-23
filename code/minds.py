@@ -249,16 +249,74 @@ class MindRuntime:
                         self.loop_running = False
             reset_log_name(token)
 
+    def _scheduled_wake_reason(self) -> str:
+        nxt = (self.store.get_state("next_wake_reason") or "").strip()
+        return f"scheduled: {nxt}" if nxt else "scheduled"
+
+    def _sleep_until_wake(
+        self,
+        stop_event: threading.Event,
+        wake_event: threading.Event,
+        sleep_secs: float,
+    ) -> bool:
+        """Sleep until the next tick. Returns False if the loop should stop.
+
+        Does not clear wake_event before waiting, so a human message that
+        arrived during the startup settle still interrupts this sleep.
+        """
+        log(f"🧠 sleeping ~{int(sleep_secs)}s (a new message wakes immediately)")
+        woke = wake_event.wait(timeout=sleep_secs)
+        wake_event.clear()
+        if stop_event.is_set():
+            return False
+        if woke:
+            reason = (self.store.get_state("wake_reason") or "").strip()
+            if reason:
+                log(f"🧠 woken early by {reason}")
+            else:
+                log("🧠 woken early")
+                self.store.set_state("wake_reason", "interrupted")
+        else:
+            self.store.set_state("wake_reason", self._scheduled_wake_reason())
+        return True
+
+    def _prepare_startup_wake(
+        self,
+        stop_event: threading.Event,
+        wake_event: threading.Event,
+    ) -> bool:
+        """Choose the first tick after a loop start. False means stop.
+
+        An unread human message ticks immediately. A future next_wake_after
+        sleeps out the rest of that delay. An overdue wake ticks now. A mind
+        with no usable next_wake_after ticks now as a loop start.
+        """
+        last_seen = int(self.store.get_state("last_seen_message_id") or 0)
+        if self.store.count_human_after(last_seen) > 0:
+            self.store.set_state("wake_reason", "message from the human")
+            return True
+        nw = self.store.get_state("next_wake_after")
+        delta = seconds_until(nw) if nw else None
+        if delta is not None:
+            if delta > 0:
+                sleep_secs = min(float(_MAX_SLEEP_SECONDS), delta)
+                return self._sleep_until_wake(stop_event, wake_event, sleep_secs)
+            self.store.set_state("wake_reason", self._scheduled_wake_reason())
+            return True
+        if not self.store.get_state("wake_reason"):
+            self.store.set_state("wake_reason", "loop start")
+        return True
+
     def _loop_body_inner(self, stop_event: threading.Event, wake_event: threading.Event):
         log("🧠 Think loop started")
+        # Settle briefly. Wait on stop_event, and leave wake_event alone so a
+        # human message during these 2s is still visible to the first sleep.
         if stop_event.wait(2):
             log("🧠 Think loop stopped")
             return
-        last_seen = int(self.store.get_state("last_seen_message_id") or 0)
-        if self.store.count_human_after(last_seen):
-            self.store.set_state("wake_reason", "message from the human")
-        elif not self.store.get_state("wake_reason"):
-            self.store.set_state("wake_reason", "loop start")
+        if not self._prepare_startup_wake(stop_event, wake_event):
+            log("🧠 Think loop stopped")
+            return
         while not stop_event.is_set():
             try:
                 if not self.store.get_config("loop_enabled"):
@@ -289,24 +347,8 @@ class MindRuntime:
                         self.store.set_state("wake_reason", "retry unread message")
                     continue
                 sleep_secs = _seconds_until_wake(self.store)
-                log(f"🧠 sleeping ~{int(sleep_secs)}s (a new message wakes immediately)")
-                woke = wake_event.wait(timeout=sleep_secs)
-                wake_event.clear()
-                if stop_event.is_set():
+                if not self._sleep_until_wake(stop_event, wake_event, sleep_secs):
                     break
-                if woke:
-                    reason = (self.store.get_state("wake_reason") or "").strip()
-                    if reason:
-                        log(f"🧠 woken early by {reason}")
-                    else:
-                        log("🧠 woken early")
-                        self.store.set_state("wake_reason", "interrupted")
-                else:
-                    nxt = (self.store.get_state("next_wake_reason") or "").strip()
-                    self.store.set_state(
-                        "wake_reason",
-                        f"scheduled: {nxt}" if nxt else "scheduled",
-                    )
             except Exception as e:
                 log("Loop outer error:", e)
                 stop_event.wait(30)
