@@ -37,6 +37,7 @@ from llm_auto import (
     parse_providers_payload,
     public_auto_settings,
 )
+from mind_mail import parse_messaging_scope, set_messaging_scope
 from minds import MindManager, valid_username
 from sandbox import describe_sandbox, mind_container_status
 
@@ -478,11 +479,13 @@ def create_app(data_dir: str | None = None) -> Flask:
             # stay the mind's manual copy, even if the client sent the live
             # system-wide values while switching over.
             _apply_llm_fields(rt.store.set_config, body, include_llm=(mode == "manual"))
-            if "mind_messaging_enabled" in body:
+            if "mind_messaging_scope" in body:
+                set_messaging_scope(rt.store, parse_messaging_scope(body.get("mind_messaging_scope")))
+            elif "mind_messaging_enabled" in body:
                 flag = body.get("mind_messaging_enabled")
                 if not isinstance(flag, bool):
                     raise ValueError("mind_messaging_enabled must be true or false")
-                rt.store.set_config("mind_messaging_enabled", flag)
+                set_messaging_scope(rt.store, "all" if flag else "none")
         except ValueError as e:
             return jsonify({"error": str(e)}), 400
         return jsonify({"ok": True, "mind": _mind_with_group(rt)})
@@ -665,6 +668,7 @@ def create_app(data_dir: str | None = None) -> Flask:
             "messages": messages,
             "count": rt.store.mind_message_count(),
             "unread": rt.store.unread_mind_message_count(),
+            "mind_messaging_scope": rt.snapshot()["config"]["mind_messaging_scope"],
             "mind_messaging_enabled": rt.snapshot()["config"]["mind_messaging_enabled"],
         })
 

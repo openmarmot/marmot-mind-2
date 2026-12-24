@@ -604,6 +604,7 @@
   .provider-actions { display: flex; gap: 6px; flex-wrap: wrap; }
   .mode-opts { display: flex; gap: 16px; flex-wrap: wrap; font-weight: 450; color: var(--text); }
   .mode-opts label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+  .mode-opts.stack { flex-direction: column; gap: 8px; align-items: flex-start; }
   .row-btns { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
   .settings-group {
     display: flex; flex-direction: column; gap: 14px;
@@ -918,7 +919,7 @@
         </div>
         <div class="settings-group">
           <h3>Sidebar group</h3>
-          <p class="muted" style="margin:0">Groups only organize this sidebar. They do not change the chat or the loop.</p>
+          <p class="muted" style="margin:0">Groups organize this sidebar. A mind set to group-only messaging can only reach minds in the same group. Groups do not change the chat or the loop.</p>
           <label class="field">Group
             <select id="m-group">
               <option value="">Ungrouped</option>
@@ -927,8 +928,15 @@
         </div>
         <div class="settings-group">
           <h3>Mind messaging</h3>
-          <p class="muted" style="margin:0">When this is off, this mind cannot see, send, or receive messages from other minds. Other minds cannot see it either. Human chat is unchanged.</p>
-          <label class="check"><input id="m-messaging" type="checkbox" checked> Allow mind-to-mind messages</label>
+          <p class="muted" style="margin:0">Who this mind can see and message. Human chat is unchanged.</p>
+          <div class="field">Reach
+            <div class="mode-opts stack">
+              <label><input type="radio" name="m-messaging-scope" id="m-messaging-all" value="all" checked> All <span class="muted">— can see and message all reachable minds</span></label>
+              <label><input type="radio" name="m-messaging-scope" id="m-messaging-group" value="group"> Group only <span class="muted">— can only see and message minds in the same group</span></label>
+              <label><input type="radio" name="m-messaging-scope" id="m-messaging-none" value="none"> None <span class="muted">— firewalled; cannot see, send, or receive mind messages</span></label>
+            </div>
+          </div>
+          <p class="muted" id="m-messaging-hint" hidden>This mind is currently ungrouped, so it cannot reach other minds until placed in a group.</p>
         </div>
         <div class="settings-group">
           <h3>Web Search</h3>
@@ -1422,6 +1430,31 @@ function fillGroupSelect(m) {
   }
   sel.innerHTML = opts.join("");
   sel.value = currentId;
+  updateMessagingHint(m);
+}
+
+function mindMessagingScope(m) {
+  const scope = m && m.config && m.config.mind_messaging_scope;
+  if (scope === "all" || scope === "group" || scope === "none") return scope;
+  return m && m.config && m.config.mind_messaging_enabled === false ? "none" : "all";
+}
+
+function selectedMessagingScope() {
+  return document.querySelector('input[name="m-messaging-scope"]:checked')?.value || "all";
+}
+
+function fillMessagingScope(scope) {
+  const next = scope === "group" || scope === "none" ? scope : "all";
+  $("m-messaging-all").checked = next === "all";
+  $("m-messaging-group").checked = next === "group";
+  $("m-messaging-none").checked = next === "none";
+}
+
+function updateMessagingHint(m) {
+  const hint = $("m-messaging-hint");
+  if (!hint) return;
+  const mind = m || current();
+  hint.hidden = !(selectedMessagingScope() === "group" && !mindGroupId(mind));
 }
 
 function showGroupForm() {
@@ -2237,7 +2270,8 @@ function fillMindDrawer(m, opts) {
     const mode = m.config.llm_mode || "manual";
     fillMindLlmFields(m, mode);
     fillGroupSelect(m);
-    $("m-messaging").checked = m.config.mind_messaging_enabled !== false;
+    fillMessagingScope(mindMessagingScope(m));
+    updateMessagingHint(m);
     if (!$("m-brave").matches(":focus")) {
       $("m-brave").value = "";
       $("m-brave").placeholder = m.config.brave_api_key_set ? "Key saved — type to replace" : "optional";
@@ -2251,6 +2285,7 @@ function fillMindDrawer(m, opts) {
     }
   } else {
     updateMindLlmCopy(m, mindMode());
+    updateMessagingHint(m);
   }
   $("m-toggle").textContent = m.loop_running ? "Stop" : "Start";
   drawerMind = m.username;
@@ -2592,7 +2627,7 @@ function mindSaveBody(opts) {
     const brave = $("m-brave").value.trim();
     if (brave) body.brave_api_key = brave;
   }
-  body.mind_messaging_enabled = $("m-messaging").checked;
+  body.mind_messaging_scope = selectedMessagingScope();
   if (mindSaver.savedMode === "manual" && mode === "auto") body.llm_mode = "manual";
   return body;
 }
@@ -2755,7 +2790,7 @@ function mindDifferFromSaved() {
     if ($("m-model").value !== (m.config.llm_model || "")) return true;
     if (String($("m-context").value || "").trim() !== savedContext) return true;
   }
-  if (Boolean(m.config.mind_messaging_enabled !== false) !== $("m-messaging").checked) return true;
+  if (mindMessagingScope(m) !== selectedMessagingScope()) return true;
   return Boolean($("m-brave").value.trim());
 }
 
@@ -3190,9 +3225,12 @@ $("m-brave-clear").addEventListener("click", () => {
 });
 $("m-mode-auto").addEventListener("change", () => { onMindModeChange().catch((err) => setSaveStatus("m-save-status", err.message, "error")); });
 $("m-mode-manual").addEventListener("change", () => { onMindModeChange().catch((err) => setSaveStatus("m-save-status", err.message, "error")); });
-$("m-messaging").addEventListener("change", () => {
-  mindSaver.dirty = true;
-  flushMindSave({ force: true }).catch((err) => setSaveStatus("m-save-status", err.message, "error"));
+document.querySelectorAll('input[name="m-messaging-scope"]').forEach((el) => {
+  el.addEventListener("change", () => {
+    updateMessagingHint(current());
+    mindSaver.dirty = true;
+    flushMindSave({ force: true }).catch((err) => setSaveStatus("m-save-status", err.message, "error"));
+  });
 });
 $("open-inbox").addEventListener("click", () => {
   state.inboxOpen = !state.inboxOpen;

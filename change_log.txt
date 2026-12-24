@@ -1,5 +1,6 @@
 -----------------------
 december 24 2026
+- mind-to-mind messaging is all, group only, or none. group only reaches minds in the same sidebar group. an ungrouped mind on group only cannot reach anyone. the old on/off setting still maps to all or none
 - the sidebar can group minds. groups live in settings.json, a deleted group leaves its minds in place as ungrouped, and a mind can be dragged or moved into a group or back out. search still matches name and preview and hides a group with no matching minds
 -----------------------
 december 23 2026

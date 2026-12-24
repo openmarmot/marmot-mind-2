@@ -12,6 +12,7 @@ import time
 
 from agent import log, reset_log_name, run_think_loop, set_log_name
 from clock import seconds_until, utcnow_iso
+from groups import group_id_for
 from llm_auto import (
     NO_HEALTHY_PROVIDER,
     auto_llm_ready,
@@ -23,9 +24,12 @@ from mind_mail import (
     MAX_MIND_TEXT,
     TransferStore,
     messaging_enabled,
+    messaging_scope,
     new_thread_id,
     normalize_file_paths,
+    pair_allows,
     read_sender_file,
+    set_messaging_scope,
     valid_thread_id,
     workspace_dest_path,
     write_workspace_file,
@@ -547,6 +551,7 @@ class MindRuntime:
                 "max_context": self.store.get_config("max_context") or None,
                 "loop_enabled": bool(self.store.get_config("loop_enabled")),
                 "brave_api_key_set": bool(self.store.get_config("brave_api_key")),
+                "mind_messaging_scope": messaging_scope(self.store),
                 "mind_messaging_enabled": messaging_enabled(self.store),
                 "effective_llm": self.effective_llm(),
             },
@@ -619,21 +624,60 @@ class MindManager:
             return False
         return messaging_enabled(rt.store)
 
+    def messaging_scope(self, username: str) -> str:
+        rt = self.get(username)
+        if rt is None:
+            return "none"
+        return messaging_scope(rt.store)
+
+    def _settings_data(self) -> dict:
+        try:
+            data = self.settings_getter() or {}
+        except Exception:
+            data = {}
+        return data if isinstance(data, dict) else {}
+
+    def group_id(self, username: str) -> str | None:
+        return group_id_for(self._settings_data(), username)
+
+    def can_reach(self, viewer: str, other: str) -> bool:
+        """True when both minds' current scope and group allow the pair."""
+        src = self.get(viewer)
+        dest = self.get(other)
+        if src is None or dest is None:
+            return False
+        if src.username.lower() == dest.username.lower():
+            return False
+        return pair_allows(
+            messaging_scope(src.store),
+            self.group_id(src.username),
+            messaging_scope(dest.store),
+            self.group_id(dest.username),
+        )
+
     def list_reachable_minds(self, viewer: str) -> dict:
         """Other minds this viewer can message. A firewalled viewer sees none."""
         me = self.get(viewer)
         if me is None:
             return {"minds": [], "note": "unknown mind"}
-        if not messaging_enabled(me.store):
+        scope = messaging_scope(me.store)
+        if scope == "none":
             return {
                 "minds": [],
                 "note": "mind-to-mind messaging is disabled for this mind",
+            }
+        if scope == "group" and not self.group_id(me.username):
+            return {
+                "minds": [],
+                "note": (
+                    "this mind is set to group-only messaging and is not in a group"
+                ),
             }
         rows = []
         for rt in self.all():
             if rt.username.lower() == me.username.lower():
                 continue
-            if not messaging_enabled(rt.store):
+            if not self.can_reach(me.username, rt.username):
                 continue
             snap = rt.snapshot()
             rows.append({
@@ -658,15 +702,21 @@ class MindManager:
         src = self.get(sender)
         if src is None:
             return {"status": "error", "message": "unknown mind"}
-        if not messaging_enabled(src.store):
+        scope = messaging_scope(src.store)
+        if scope == "none":
             return {"status": "error", "message": "mind-to-mind messaging is disabled for this mind"}
         dest_name = (to or "").strip()
         if not dest_name:
             return {"status": "error", "message": "recipient is required"}
         if dest_name.lower() == src.username.lower():
             return {"status": "error", "message": "cannot send a mind message to yourself"}
+        if scope == "group" and not self.group_id(src.username):
+            return {
+                "status": "error",
+                "message": "this mind is set to group-only messaging and is not in a group",
+            }
         dest = self.get(dest_name)
-        if dest is None or not messaging_enabled(dest.store):
+        if dest is None or not self.can_reach(src.username, dest.username):
             return {"status": "error", "message": "that mind is not reachable"}
         text = message if isinstance(message, str) else ""
         if not isinstance(message, str) and message is not None:
@@ -944,7 +994,7 @@ class MindManager:
             store.set_config("created_at", utcnow_iso())
             store.set_config("loop_enabled", False)
             store.set_config("llm_mode", "auto")
-            store.set_config("mind_messaging_enabled", True)
+            set_messaging_scope(store, "all")
             store.set_state("last_seen_message_id", 0)
             if llm_base_url:
                 store.set_config("llm_base_url", llm_base_url)
