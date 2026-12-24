@@ -12,6 +12,7 @@ import agent
 import app as app_module
 from app import create_app
 from clock import after_seconds_iso
+from mind_mail import messaging_scope, pair_allows, set_messaging_scope
 from minds import MindManager
 from storage import MindStore
 from tools.context import ToolContext
@@ -171,10 +172,11 @@ class MindMailManagerTests(unittest.TestCase):
         self.mind_root = os.path.join(self.tmp.name, "minds")
         os.makedirs(self.mind_root)
         self.shared = os.path.join(self.tmp.name, "shared", "transfers")
+        self.settings = {"display_name": "Andrew"}
         self.manager = MindManager(
             self.mind_root,
             "You are a mind.",
-            lambda: {"display_name": "Andrew"},
+            lambda: self.settings,
             shared_root=self.shared,
         )
         self.ada = self.manager.create("ada")
@@ -193,6 +195,7 @@ class MindMailManagerTests(unittest.TestCase):
         return ctx
 
     def test_new_minds_allow_messaging_by_default(self):
+        self.assertEqual(self.ada.snapshot()["config"]["mind_messaging_scope"], "all")
         self.assertTrue(self.ada.snapshot()["config"]["mind_messaging_enabled"])
         listed = json.loads(execute_list_minds(self._ctx(self.ada)))
         names = sorted(row["username"] for row in listed["minds"])
@@ -220,7 +223,7 @@ class MindMailManagerTests(unittest.TestCase):
         self.assertEqual(history["messages"][0]["text"], "hello bea")
 
     def test_firewall_is_bidirectional(self):
-        self.bea.store.set_config("mind_messaging_enabled", False)
+        set_messaging_scope(self.bea.store, "none")
         listed = json.loads(execute_list_minds(self._ctx(self.ada)))
         names = [row["username"] for row in listed["minds"]]
         self.assertEqual(names, ["cy"])
@@ -246,7 +249,7 @@ class MindMailManagerTests(unittest.TestCase):
         path = os.path.join(self.ada.store.workspace_dir, "note.txt")
         with open(path, "w", encoding="utf-8") as handle:
             handle.write("payload")
-        self.ada.store.set_config("mind_messaging_enabled", False)
+        set_messaging_scope(self.ada.store, "none")
         denied = json.loads(execute_send_mind_message(self._ctx(self.ada), {
             "to": "cy",
             "message": "file",
@@ -332,7 +335,7 @@ class MindMailManagerTests(unittest.TestCase):
         self.assertEqual(traversal["status"], "error")
         self.assertFalse(os.path.isfile(os.path.join(self.ada.store.workspace_dir, "stolen.txt")))
 
-        self.bea.store.set_config("mind_messaging_enabled", False)
+        set_messaging_scope(self.bea.store, "none")
         blocked = json.loads(execute_save_mind_file(self._ctx(self.bea), {
             "message_id": incoming["id"],
             "filename": "ok.txt",
@@ -515,26 +518,41 @@ class MindMailApiTests(unittest.TestCase):
         page = self.client.get("/")
         html = page.get_data(as_text=True)
         self.assertIn("Mind inbox", html)
-        self.assertIn("Allow mind-to-mind messages", html)
-        self.assertIn("m-messaging", html)
+        self.assertIn("Mind messaging", html)
+        self.assertIn("Group only", html)
+        self.assertIn("m-messaging-scope", html)
         self.assertIn("open-inbox", html)
 
         created = self.client.post("/api/minds", json={"username": "Ada"})
         self.assertEqual(created.status_code, 201)
         snap = created.get_json()["mind"]
+        self.assertEqual(snap["config"]["mind_messaging_scope"], "all")
         self.assertTrue(snap["config"]["mind_messaging_enabled"])
         self.assertEqual(snap["mind_inbox_unread"], 0)
 
         listed = self.client.get("/api/minds/Ada").get_json()
+        self.assertEqual(listed["config"]["mind_messaging_scope"], "all")
         self.assertTrue(listed["config"]["mind_messaging_enabled"])
 
         off = self.client.post("/api/minds/Ada/config", json={"mind_messaging_enabled": False})
         self.assertEqual(off.status_code, 200)
+        self.assertEqual(off.get_json()["mind"]["config"]["mind_messaging_scope"], "none")
         self.assertFalse(off.get_json()["mind"]["config"]["mind_messaging_enabled"])
         bad = self.client.post("/api/minds/Ada/config", json={"mind_messaging_enabled": "no"})
         self.assertEqual(bad.status_code, 400)
         on = self.client.post("/api/minds/Ada/config", json={"mind_messaging_enabled": True})
+        self.assertEqual(on.get_json()["mind"]["config"]["mind_messaging_scope"], "all")
         self.assertTrue(on.get_json()["mind"]["config"]["mind_messaging_enabled"])
+        group = self.client.post("/api/minds/Ada/config", json={"mind_messaging_scope": "group"})
+        self.assertEqual(group.status_code, 200)
+        self.assertEqual(group.get_json()["mind"]["config"]["mind_messaging_scope"], "group")
+        self.assertTrue(group.get_json()["mind"]["config"]["mind_messaging_enabled"])
+        bad_scope = self.client.post("/api/minds/Ada/config", json={"mind_messaging_scope": "friends"})
+        self.assertEqual(bad_scope.status_code, 400)
+        bad_type = self.client.post("/api/minds/Ada/config", json={"mind_messaging_scope": True})
+        self.assertEqual(bad_type.status_code, 400)
+        restored = self.client.post("/api/minds/Ada/config", json={"mind_messaging_scope": "all"})
+        self.assertEqual(restored.status_code, 200)
 
         self.client.post("/api/minds", json={"username": "Bea"})
         manager = app_module._minds
@@ -572,6 +590,307 @@ class MindMailApiTests(unittest.TestCase):
         self.assertEqual(fetched.get_data(), b"pack-bytes")
         fetched.close()
         self.assertEqual(self.client.get("/api/minds/Bea/messages").get_json()["count"], 0)
+
+
+class MindMailScopeHelperTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = MindStore(self.tmp.name, "ada")
+
+    def test_legacy_false_maps_to_none(self):
+        self.store.set_config("mind_messaging_enabled", False)
+        self.assertEqual(messaging_scope(self.store), "none")
+
+    def test_legacy_true_or_unset_maps_to_all(self):
+        self.assertEqual(messaging_scope(self.store), "all")
+        self.store.set_config("mind_messaging_enabled", True)
+        self.assertEqual(messaging_scope(self.store), "all")
+
+    def test_stored_scope_wins_over_legacy_boolean(self):
+        self.store.set_config("mind_messaging_enabled", False)
+        self.store.set_config("mind_messaging_scope", "group")
+        self.assertEqual(messaging_scope(self.store), "group")
+
+    def test_set_scope_keeps_legacy_boolean_in_step(self):
+        set_messaging_scope(self.store, "none")
+        self.assertEqual(self.store.get_config("mind_messaging_scope"), "none")
+        self.assertFalse(self.store.get_config("mind_messaging_enabled"))
+        set_messaging_scope(self.store, "group")
+        self.assertEqual(self.store.get_config("mind_messaging_scope"), "group")
+        self.assertTrue(self.store.get_config("mind_messaging_enabled"))
+
+    def test_pair_allows_all_group_and_none(self):
+        self.assertTrue(pair_allows("all", None, "all", "g_other"))
+        self.assertTrue(pair_allows("all", "g_core", "group", "g_core"))
+        self.assertFalse(pair_allows("all", "g_core", "group", "g_game"))
+        self.assertFalse(pair_allows("all", None, "group", "g_core"))
+        self.assertTrue(pair_allows("group", "g_core", "group", "g_core"))
+        self.assertFalse(pair_allows("group", "g_core", "group", "g_game"))
+        self.assertFalse(pair_allows("group", None, "group", None))
+        self.assertFalse(pair_allows("group", None, "all", None))
+        self.assertFalse(pair_allows("none", "g_core", "all", "g_core"))
+        self.assertFalse(pair_allows("all", "g_core", "none", "g_core"))
+        self.assertFalse(pair_allows("none", None, "none", None))
+
+
+class MindMailScopeReachTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        previous = os.environ.get("MARMOT_SANDBOX")
+        os.environ["MARMOT_SANDBOX"] = "off"
+
+        def restore():
+            if previous is None:
+                os.environ.pop("MARMOT_SANDBOX", None)
+            else:
+                os.environ["MARMOT_SANDBOX"] = previous
+
+        self.addCleanup(restore)
+        self.mind_root = os.path.join(self.tmp.name, "minds")
+        os.makedirs(self.mind_root)
+        self.settings = {"display_name": "Andrew"}
+        self.manager = MindManager(
+            self.mind_root,
+            "You are a mind.",
+            lambda: self.settings,
+            shared_root=os.path.join(self.tmp.name, "shared", "transfers"),
+        )
+        self.ada = self.manager.create("ada")
+        self.bea = self.manager.create("bea")
+        self.cy = self.manager.create("cy")
+        self.dee = self.manager.create("dee")
+
+    def _ctx(self, rt):
+        ctx = ToolContext(rt.store.workspace_dir, store=rt.store)
+        ctx.mind_name = rt.username
+        ctx.manager = self.manager
+        ctx.sandbox = None
+        return ctx
+
+    def _scope(self, rt, scope):
+        set_messaging_scope(rt.store, scope)
+
+    def _groups(self, mapping, groups=None):
+        self.settings["groups"] = groups or [
+            {"id": "g_core", "name": "core"},
+            {"id": "g_game", "name": "game"},
+        ]
+        self.settings["mind_groups"] = mapping
+
+    def _names(self, rt):
+        listed = json.loads(execute_list_minds(self._ctx(rt)))
+        return listed, sorted(row["username"] for row in listed["minds"])
+
+    def _send(self, src, dest, text="hello"):
+        return json.loads(execute_send_mind_message(self._ctx(src), {
+            "to": dest.username,
+            "message": text,
+            "wake": False,
+        }))
+
+    def test_all_reaches_all_across_groups(self):
+        self._groups({"ada": "g_core", "bea": "g_game"})
+        listed, names = self._names(self.ada)
+        self.assertEqual(names, ["bea", "cy", "dee"])
+        self.assertEqual(self._send(self.ada, self.bea)["status"], "delivered")
+
+    def test_all_and_group_same_group_can_reach(self):
+        self._groups({"ada": "g_core", "bea": "g_core", "cy": "g_game"})
+        self._scope(self.bea, "group")
+        _, ada_names = self._names(self.ada)
+        self.assertEqual(ada_names, ["bea", "cy", "dee"])
+        _, bea_names = self._names(self.bea)
+        self.assertEqual(bea_names, ["ada"])
+        self.assertEqual(self._send(self.ada, self.bea)["status"], "delivered")
+        self.assertEqual(self._send(self.bea, self.ada, "back")["status"], "delivered")
+
+    def test_all_and_group_different_groups_are_blocked(self):
+        self._groups({"ada": "g_core", "bea": "g_game"})
+        self._scope(self.bea, "group")
+        _, ada_names = self._names(self.ada)
+        self.assertEqual(ada_names, ["cy", "dee"])
+        blocked = self._send(self.ada, self.bea)
+        self.assertEqual(blocked["status"], "error")
+        self.assertEqual(blocked["message"], "that mind is not reachable")
+        reverse = self._send(self.bea, self.ada)
+        self.assertEqual(reverse["status"], "error")
+        self.assertEqual(reverse["message"], "that mind is not reachable")
+
+    def test_group_and_group_same_vs_different(self):
+        self._groups({
+            "ada": "g_core",
+            "bea": "g_core",
+            "cy": "g_game",
+            "dee": "g_game",
+        })
+        for rt in (self.ada, self.bea, self.cy, self.dee):
+            self._scope(rt, "group")
+        _, ada_names = self._names(self.ada)
+        self.assertEqual(ada_names, ["bea"])
+        _, cy_names = self._names(self.cy)
+        self.assertEqual(cy_names, ["dee"])
+        self.assertEqual(self._send(self.ada, self.bea)["status"], "delivered")
+        blocked = self._send(self.ada, self.cy)
+        self.assertEqual(blocked["status"], "error")
+        self.assertEqual(blocked["message"], "that mind is not reachable")
+
+    def test_ungrouped_group_only_cannot_reach_anyone(self):
+        self._groups({"bea": "g_core"})
+        self._scope(self.ada, "group")
+        listed, names = self._names(self.ada)
+        self.assertEqual(names, [])
+        self.assertIn("not in a group", listed["note"])
+        blocked = self._send(self.ada, self.bea)
+        self.assertEqual(blocked["status"], "error")
+        self.assertIn("not in a group", blocked["message"])
+        _, bea_names = self._names(self.bea)
+        self.assertNotIn("ada", bea_names)
+        hidden = self._send(self.bea, self.ada)
+        self.assertEqual(hidden["status"], "error")
+        self.assertEqual(hidden["message"], "that mind is not reachable")
+
+    def test_none_blocks_every_other_scope(self):
+        self._groups({"ada": "g_core", "bea": "g_core", "cy": "g_core"})
+        self._scope(self.ada, "none")
+        self._scope(self.bea, "all")
+        self._scope(self.cy, "group")
+        listed, names = self._names(self.ada)
+        self.assertEqual(names, [])
+        self.assertIn("disabled", listed["note"])
+        send = self._send(self.ada, self.bea)
+        self.assertEqual(send["status"], "error")
+        self.assertIn("disabled", send["message"])
+        _, bea_names = self._names(self.bea)
+        self.assertNotIn("ada", bea_names)
+        self.assertIn("cy", bea_names)
+        blocked = self._send(self.bea, self.ada)
+        self.assertEqual(blocked["message"], "that mind is not reachable")
+        group_blocked = self._send(self.cy, self.ada)
+        self.assertEqual(group_blocked["message"], "that mind is not reachable")
+
+    def test_group_scope_can_still_save_already_delivered_files(self):
+        src = os.path.join(self.ada.store.workspace_dir, "keep.txt")
+        with open(src, "w", encoding="utf-8") as handle:
+            handle.write("keep me")
+        sent = json.loads(execute_send_mind_message(self._ctx(self.ada), {
+            "to": "bea",
+            "message": "file",
+            "file_paths": ["keep.txt"],
+            "wake": False,
+        }))
+        self.assertEqual(sent["status"], "delivered")
+        incoming = self.bea.store.unread_incoming_mind_messages()[0]
+        self._scope(self.bea, "group")
+        saved = json.loads(execute_save_mind_file(self._ctx(self.bea), {
+            "message_id": incoming["id"],
+            "filename": "keep.txt",
+        }))
+        self.assertEqual(saved["status"], "saved")
+        self._scope(self.bea, "none")
+        blocked = json.loads(execute_save_mind_file(self._ctx(self.bea), {
+            "message_id": incoming["id"],
+            "filename": "keep.txt",
+        }))
+        self.assertEqual(blocked["status"], "error")
+        self.assertIn("disabled", blocked["message"])
+
+    def test_moving_or_deleting_a_group_updates_reachability(self):
+        self._groups({"ada": "g_core", "bea": "g_core", "cy": "g_game"})
+        self._scope(self.ada, "group")
+        self._scope(self.bea, "group")
+        self._scope(self.cy, "all")
+        _, names = self._names(self.ada)
+        self.assertEqual(names, ["bea"])
+
+        self.settings["mind_groups"] = {"ada": "g_game", "bea": "g_core", "cy": "g_game"}
+        _, moved = self._names(self.ada)
+        self.assertEqual(moved, ["cy"])
+        self.assertEqual(self._send(self.ada, self.cy)["status"], "delivered")
+        blocked = self._send(self.ada, self.bea)
+        self.assertEqual(blocked["message"], "that mind is not reachable")
+
+        self.settings["groups"] = [{"id": "g_core", "name": "core"}]
+        self.settings["mind_groups"] = {"bea": "g_core"}
+        listed, gone = self._names(self.ada)
+        self.assertEqual(gone, [])
+        self.assertIn("not in a group", listed["note"])
+        still = self._send(self.ada, self.cy)
+        self.assertEqual(still["status"], "error")
+
+
+class MindMailScopeApiTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self._sandbox = os.environ.get("MARMOT_SANDBOX")
+        os.environ["MARMOT_SANDBOX"] = "off"
+        self.flask = create_app(self.tmp.name)
+        self.flask.config["TESTING"] = True
+        self.client = self.flask.test_client()
+
+    def tearDown(self):
+        if self._sandbox is None:
+            os.environ.pop("MARMOT_SANDBOX", None)
+        else:
+            os.environ["MARMOT_SANDBOX"] = self._sandbox
+        self.tmp.cleanup()
+
+    def test_legacy_boolean_fallback_and_invalid_scope(self):
+        self.client.post("/api/minds", json={"username": "Ada"})
+        manager = app_module._minds
+        store = manager.get("Ada").store
+        store.set_config("mind_messaging_scope", None)
+        store.set_config("mind_messaging_enabled", False)
+        snap = self.client.get("/api/minds/Ada").get_json()
+        self.assertEqual(snap["config"]["mind_messaging_scope"], "none")
+        self.assertFalse(snap["config"]["mind_messaging_enabled"])
+
+        store.set_config("mind_messaging_enabled", True)
+        snap = self.client.get("/api/minds/Ada").get_json()
+        self.assertEqual(snap["config"]["mind_messaging_scope"], "all")
+
+        bad = self.client.post("/api/minds/Ada/config", json={"mind_messaging_scope": "local"})
+        self.assertEqual(bad.status_code, 400)
+        self.assertIn("mind_messaging_scope", bad.get_json()["error"])
+
+    def test_group_move_and_delete_change_reachability_immediately(self):
+        self.client.post("/api/minds", json={"username": "Ada"})
+        self.client.post("/api/minds", json={"username": "Bea"})
+        self.client.post("/api/minds", json={"username": "Cy"})
+        core = self.client.post("/api/groups", json={"name": "core"}).get_json()["group"]
+        game = self.client.post("/api/groups", json={"name": "game"}).get_json()["group"]
+        self.client.post("/api/minds/Ada/group", json={"group_id": core["id"]})
+        self.client.post("/api/minds/Bea/group", json={"group_id": core["id"]})
+        self.client.post("/api/minds/Cy/group", json={"group_id": game["id"]})
+        for name in ("Ada", "Bea"):
+            saved = self.client.post(
+                f"/api/minds/{name}/config",
+                json={"mind_messaging_scope": "group"},
+            )
+            self.assertEqual(saved.status_code, 200)
+
+        manager = app_module._minds
+        listed = manager.list_reachable_minds("Ada")
+        self.assertEqual([row["username"] for row in listed["minds"]], ["Bea"])
+        blocked = manager.send_mind_message("Ada", "Cy", "nope", wake=False)
+        self.assertEqual(blocked["message"], "that mind is not reachable")
+
+        self.client.post("/api/minds/Ada/group", json={"group_id": game["id"]})
+        listed = manager.list_reachable_minds("Ada")
+        self.assertEqual([row["username"] for row in listed["minds"]], ["Cy"])
+        moved = manager.send_mind_message("Ada", "Cy", "now same group", wake=False)
+        self.assertEqual(moved["status"], "delivered")
+        left = manager.send_mind_message("Ada", "Bea", "left core", wake=False)
+        self.assertEqual(left["message"], "that mind is not reachable")
+
+        deleted = self.client.delete(f"/api/groups/{game['id']}")
+        self.assertEqual(deleted.status_code, 200)
+        listed = manager.list_reachable_minds("Ada")
+        self.assertEqual(listed["minds"], [])
+        self.assertIn("not in a group", listed["note"])
+        gone = manager.send_mind_message("Ada", "Cy", "group deleted", wake=False)
+        self.assertEqual(gone["status"], "error")
 
 
 if __name__ == "__main__":

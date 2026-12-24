@@ -23,21 +23,75 @@ from storage import safe_filename
 MAX_MIND_TEXT = 16000
 MAX_MIND_FILES = MAX_ATTACHMENTS
 MAX_MIND_FILE_BYTES = MAX_FILE_BYTES
+MESSAGING_SCOPES = ("all", "group", "none")
 _WORKSPACE = "/workspace"
 _THREAD_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _TRANSFER_RE = re.compile(r"^[A-Za-z0-9]{8,64}$")
 
 
-def messaging_enabled(store) -> bool:
-    """True unless this mind has been firewalled. Missing config means allow."""
-    if store is None:
-        return True
-    value = store.get_config("mind_messaging_enabled", True)
+def parse_messaging_scope(value) -> str:
+    """'all', 'group', or 'none'. Raises ValueError on anything else."""
+    if not isinstance(value, str):
+        raise ValueError("mind_messaging_scope must be 'all', 'group', or 'none'")
+    scope = value.strip().lower()
+    if scope not in MESSAGING_SCOPES:
+        raise ValueError("mind_messaging_scope must be 'all', 'group', or 'none'")
+    return scope
+
+
+def _legacy_messaging_enabled(value) -> bool:
     if value is None:
         return True
     if isinstance(value, str):
         return value.strip().lower() not in ("0", "false", "no", "off", "")
     return bool(value)
+
+
+def messaging_scope(store) -> str:
+    """This mind's mind-to-mind scope. Missing config means all.
+
+    A stored mind_messaging_scope wins. Otherwise the old boolean
+    mind_messaging_enabled maps False to none and True or unset to all.
+    """
+    if store is None:
+        return "all"
+    raw = store.get_config("mind_messaging_scope")
+    if isinstance(raw, str):
+        scope = raw.strip().lower()
+        if scope in MESSAGING_SCOPES:
+            return scope
+    if _legacy_messaging_enabled(store.get_config("mind_messaging_enabled", True)):
+        return "all"
+    return "none"
+
+
+def messaging_enabled(store) -> bool:
+    """True unless this mind is firewalled (scope none)."""
+    return messaging_scope(store) != "none"
+
+
+def set_messaging_scope(store, scope: str) -> str:
+    """Store the scope and keep the old boolean in step."""
+    parsed = parse_messaging_scope(scope)
+    store.set_config("mind_messaging_scope", parsed)
+    store.set_config("mind_messaging_enabled", parsed != "none")
+    return parsed
+
+
+def pair_allows(scope_a, group_a, scope_b, group_b) -> bool:
+    """True when both minds' policies allow them to see and message each other.
+
+    none on either side blocks the pair. If either side is group, both must
+    share the same non-empty group id. Two all minds can reach each other
+    regardless of group.
+    """
+    left = scope_a if scope_a in MESSAGING_SCOPES else "all"
+    right = scope_b if scope_b in MESSAGING_SCOPES else "all"
+    if left == "none" or right == "none":
+        return False
+    if left == "group" or right == "group":
+        return bool(group_a) and group_a == group_b
+    return True
 
 
 def valid_thread_id(value: str | None) -> str | None:

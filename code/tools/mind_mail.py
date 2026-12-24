@@ -26,7 +26,8 @@ _LIST_MINDS_TOOL = {
         "description": (
             "List other minds you can message. Each row has username, loop_running, "
             "and current focus. A firewalled mind is omitted. If your own messaging "
-            "is disabled, the list is empty."
+            "is disabled, the list is empty. Group-only messaging lists only minds "
+            "in the same sidebar group."
         ),
         "parameters": {"type": "object", "properties": {}},
     },
