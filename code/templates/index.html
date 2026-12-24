@@ -70,6 +70,7 @@
     padding: 16px 16px 8px;
   }
   .brand h1 { font-size: 16px; font-weight: 650; margin: 0; letter-spacing: -.01em; }
+  .brand-actions { display: flex; align-items: center; gap: 2px; }
   .icon-btn {
     width: 32px; height: 32px;
     border: 0; border-radius: 8px;
@@ -115,7 +116,7 @@
   }
   .create input[type="text"]:focus-visible { outline: none; }
   .check { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
-  .list { flex: 1; overflow: auto; padding: 4px 0 8px; min-height: 0; }
+  .list { flex: 1; overflow: auto; overflow-x: hidden; padding: 4px 0 8px; min-height: 0; }
   .row {
     display: flex; gap: 12px; align-items: center;
     width: calc(100% - 12px);
@@ -148,7 +149,7 @@
   .dot.thinking { animation: pulse 1.1s ease-in-out infinite; }
   .dot.sleeping { background: #6eb3ff; }
   @keyframes pulse { 50% { opacity: .35; } }
-  .meta { min-width: 0; flex: 1; }
+  .meta { min-width: 0; flex: 1; overflow: hidden; }
   .topline { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
   .topline .name, .who .name {
     font-weight: 640; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -156,11 +157,100 @@
   .row time, .quiet { color: var(--faint); font-size: 12px; flex: none; }
   .sub { color: var(--muted); font-size: 12px; line-height: 1.35; }
   .preview {
+    display: block;
     color: var(--muted); font-size: 13px;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     margin-top: 2px;
   }
   .empty-list { color: var(--faint); padding: 16px; font-size: 13px; }
+  .group, .ungrouped { padding: 2px 0 6px; }
+  .group + .group, .ungrouped + .group { margin-top: 6px; }
+  .group-head {
+    display: flex; align-items: center; gap: 4px;
+    min-height: 28px;
+    padding: 10px 10px 4px 16px;
+  }
+  .group-toggle {
+    flex: 1; min-width: 0;
+    display: flex; align-items: center; gap: 6px;
+    border: 0; background: transparent; color: var(--faint);
+    padding: 2px 0; text-align: left;
+    font-size: 13px; font-weight: 500; letter-spacing: .01em;
+  }
+  .group-toggle:hover { color: var(--muted); }
+  .group-caret {
+    width: 10px; color: var(--faint); font-size: 10px; flex: none;
+  }
+  .group-name {
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .group-actions {
+    display: flex; align-items: center; gap: 1px;
+    opacity: 0; pointer-events: none;
+  }
+  .group-head:hover .group-actions,
+  .group-head:focus-within .group-actions,
+  .group.renaming .group-actions { opacity: 1; pointer-events: auto; }
+  .group-actions .icon-btn { width: 26px; height: 26px; color: var(--faint); }
+  .group-actions .icon-btn:hover { color: var(--text); }
+  .group-rename {
+    flex: 1; min-width: 0;
+    background: #101012; border: 1px solid var(--line); border-radius: 8px;
+    padding: 4px 8px; outline: none; font-size: 13px;
+  }
+  .group-empty {
+    color: var(--faint); font-size: 12px;
+    padding: 2px 16px 8px;
+  }
+  .group.drop-target, .ungrouped.drop-target {
+    background: rgba(142, 176, 255, .08);
+    box-shadow: inset 0 0 0 1px rgba(142, 176, 255, .38);
+    border-radius: 12px;
+    margin-left: 6px; margin-right: 6px;
+  }
+  .row-wrap {
+    display: flex; align-items: stretch; gap: 0;
+    width: calc(100% - 12px);
+    margin: 1px 6px; position: relative;
+    min-width: 0; overflow: hidden;
+  }
+  .row-wrap .row {
+    width: auto; flex: 1; margin: 0; min-width: 0; overflow: hidden;
+  }
+  .row-wrap .preview { max-width: 100%; }
+  .row-move {
+    width: 28px; flex: none; align-self: center;
+    border: 0; border-radius: 8px; background: transparent;
+    color: var(--faint); opacity: 0;
+  }
+  .row-wrap:hover .row-move,
+  .row-wrap:focus-within .row-move,
+  .row-move[aria-expanded="true"] { opacity: 1; }
+  .row-move:hover { background: var(--hover); color: var(--text); }
+  .row.dragging { opacity: .4; }
+  .move-menu {
+    position: fixed; z-index: 8;
+    min-width: 168px; max-width: 240px;
+    background: #1c1c21; border: 1px solid var(--line);
+    border-radius: 12px; box-shadow: var(--shadow);
+    padding: 6px; display: flex; flex-direction: column; gap: 2px;
+  }
+  .move-menu button {
+    border: 0; background: transparent; color: var(--text);
+    text-align: left; border-radius: 8px; padding: 7px 10px;
+    font-size: 13px;
+  }
+  .move-menu button:hover, .move-menu button[aria-current="true"] {
+    background: var(--hover);
+  }
+  .move-menu .move-kicker {
+    color: var(--faint); font-size: 11px; font-weight: 650;
+    letter-spacing: .04em; text-transform: uppercase;
+    padding: 4px 10px 2px;
+  }
+  @media (hover: none) {
+    .group-actions, .row-move { opacity: 1; pointer-events: auto; }
+  }
   .me {
     display: flex; align-items: center; gap: 10px;
     padding: 10px 14px;
@@ -639,11 +729,19 @@
   <aside class="sidebar">
     <div class="brand">
       <h1>Marmot Mind 2</h1>
-      <button class="icon-btn" id="new-mind" type="button" aria-label="New mind" title="New mind" aria-expanded="false" aria-controls="create-form">
-        <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
-          <path d="M9 3v12M3 9h12" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
-        </svg>
-      </button>
+      <div class="brand-actions">
+        <button class="icon-btn" id="new-group" type="button" aria-label="New group" title="New group" aria-expanded="false" aria-controls="group-form">
+          <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+            <path d="M3.5 6.2h4.1l1.2 1.4H14.5v6.2H3.5V6.2z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+            <path d="M9 9.2v3.2M7.4 10.8h3.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+          </svg>
+        </button>
+        <button class="icon-btn" id="new-mind" type="button" aria-label="New mind" title="New mind" aria-expanded="false" aria-controls="create-form">
+          <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+            <path d="M9 3v12M3 9h12" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
     </div>
     <div class="search-wrap">
       <input id="search" type="search" placeholder="Search" aria-label="Search minds" autocomplete="off">
@@ -654,6 +752,16 @@
         <label class="check"><input id="create-start" type="checkbox" checked> Start the loop</label>
         <span class="row-btns">
           <button class="btn ghost small" id="create-cancel" type="button">Cancel</button>
+          <button class="btn small" type="submit">Create</button>
+        </span>
+      </div>
+    </form>
+    <form class="create" id="group-form" hidden>
+      <input id="group-name" type="text" placeholder="Group name" maxlength="40" autocomplete="off" aria-label="Group name">
+      <div class="create-row">
+        <span class="muted" style="font-size:13px">Minds can be dragged into a group.</span>
+        <span class="row-btns">
+          <button class="btn ghost small" id="group-cancel" type="button">Cancel</button>
           <button class="btn small" type="submit">Create</button>
         </span>
       </div>
@@ -809,6 +917,15 @@
           </label>
         </div>
         <div class="settings-group">
+          <h3>Sidebar group</h3>
+          <p class="muted" style="margin:0">Groups only organize this sidebar. They do not change the chat or the loop.</p>
+          <label class="field">Group
+            <select id="m-group">
+              <option value="">Ungrouped</option>
+            </select>
+          </label>
+        </div>
+        <div class="settings-group">
           <h3>Mind messaging</h3>
           <p class="muted" style="margin:0">When this is off, this mind cannot see, send, or receive messages from other minds. Other minds cannot see it either. Human chat is unchanged.</p>
           <label class="check"><input id="m-messaging" type="checkbox" checked> Allow mind-to-mind messages</label>
@@ -839,6 +956,7 @@
 <div class="banner" id="banner" role="status" aria-live="polite" hidden></div>
 <div class="drop" id="drop">Drop images or files</div>
 <div id="toast" role="status" aria-live="polite" hidden></div>
+<div class="move-menu" id="move-menu" hidden role="menu" aria-label="Move to group"></div>
 
 <script>
 let timeZone = "";
@@ -846,6 +964,7 @@ const PALETTE = ["#2eb8a0", "#e09a3e", "#7b6cf6", "#4c8dff", "#e36a9a", "#5eb85e
 
 const state = {
   minds: [],
+  groups: [],
   settings: { display_name: "You" },
   selected: localStorage.getItem("marmot.selected") || "",
   messages: [],
@@ -886,6 +1005,33 @@ let providerHealthQueued = false;
 let providerHealthChecking = false;
 const HEALTH_CHECK_MIN_MS = 450;
 const mindSaver = { timer: 0, seq: 0, inFlight: 0, dirty: false, braveClear: false, username: "", savedMode: "manual" };
+const COLLAPSED_KEY = "marmot.collapsedGroups";
+let draggingMind = "";
+let renamingGroup = "";
+let moveMenuFor = "";
+let suppressRowClick = false;
+
+function collapsedGroups() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(COLLAPSED_KEY) || "[]");
+    return new Set(Array.isArray(raw) ? raw.filter((id) => typeof id === "string") : []);
+  } catch (err) {
+    return new Set();
+  }
+}
+
+function setCollapsedGroups(ids) {
+  localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...ids]));
+}
+
+function groupById(id) {
+  return (state.groups || []).find((g) => g.id === id) || null;
+}
+
+function mindGroupId(m) {
+  const id = m && m.group_id;
+  return id && groupById(id) ? id : "";
+}
 
 const $ = (id) => document.getElementById(id);
 
@@ -1081,46 +1227,264 @@ function inlineFormat(s) {
   }).join("<br>");
 }
 
-function renderList() {
-  const q = state.search.trim().toLowerCase();
-  const rows = state.minds.filter((m) => {
-    if (!q) return true;
-    const preview = (m.preview && m.preview.text) || "";
-    return m.username.toLowerCase().includes(q) || preview.toLowerCase().includes(q);
-  });
-  const sig = JSON.stringify(rows.map((m) => [
-    m.username, m.preview, m.loop_running, m.thinking, wakeIsAhead(m.next_wake_after),
-    m.latest_message_id, m.username === state.selected,
-  ]));
-  if (sig === state.listSig) return;
-  state.listSig = sig;
-  const list = $("list");
-  const focused = document.activeElement && document.activeElement.dataset
-    ? document.activeElement.dataset.name : "";
-  if (!rows.length) {
-    const copy = state.minds.length
-      ? "No matches."
-      : "No minds yet. Use + to create one.";
-    list.innerHTML = `<div class="empty-list">${copy}</div>`;
-    return;
-  }
-  list.innerHTML = rows.map((m) => {
-    const preview = (m.preview && m.preview.text) || "No messages yet";
-    const stamp = m.preview ? listStamp(m.preview.at) : "";
-    const sel = m.username === state.selected;
-    const full = m.preview ? fullStamp(m.preview.at) : "";
-    return `<button class="row${sel ? " selected" : ""}" type="button" data-name="${escapeHtml(m.username)}" aria-current="${sel ? "true" : "false"}">
+function mindMatchesSearch(m, q) {
+  if (!q) return true;
+  const preview = (m.preview && m.preview.text) || "";
+  return m.username.toLowerCase().includes(q) || preview.toLowerCase().includes(q);
+}
+
+function mindRowHtml(m) {
+  const preview = (m.preview && m.preview.text) || "No messages yet";
+  const stamp = m.preview ? listStamp(m.preview.at) : "";
+  const sel = m.username === state.selected;
+  const full = m.preview ? fullStamp(m.preview.at) : "";
+  return `<div class="row-wrap">
+    <button class="row${sel ? " selected" : ""}" type="button" draggable="true" data-name="${escapeHtml(m.username)}" aria-current="${sel ? "true" : "false"}">
       ${avatarHtml(m.username, "", m)}
       <span class="meta">
         <span class="topline"><span class="name">${escapeHtml(m.username)}</span><time${full ? ` datetime="${escapeHtml(m.preview.at)}" title="${escapeHtml(full)}"` : ""}>${escapeHtml(stamp)}</time></span>
         <span class="preview">${escapeHtml(preview)}</span>
       </span>
-    </button>`;
-  }).join("");
+    </button>
+    <button class="row-move" type="button" data-move="${escapeHtml(m.username)}" aria-label="Move ${escapeHtml(m.username)} to a group" title="Move to group" aria-haspopup="menu" aria-expanded="false">
+      <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+        <circle cx="7" cy="3" r="1.1" fill="currentColor"/>
+        <circle cx="7" cy="7" r="1.1" fill="currentColor"/>
+        <circle cx="7" cy="11" r="1.1" fill="currentColor"/>
+      </svg>
+    </button>
+  </div>`;
+}
+
+function groupHeadHtml(group, collapsed, index, total) {
+  if (renamingGroup === group.id) {
+    return `<div class="group-head">
+      <input class="group-rename" data-rename="${escapeHtml(group.id)}" maxlength="40" value="${escapeHtml(group.name)}" aria-label="Rename group">
+    </div>`;
+  }
+  const up = index > 0
+    ? `<button class="icon-btn" type="button" data-group-up="${escapeHtml(group.id)}" aria-label="Move ${escapeHtml(group.name)} up" title="Move up">↑</button>`
+    : "";
+  const down = index < total - 1
+    ? `<button class="icon-btn" type="button" data-group-down="${escapeHtml(group.id)}" aria-label="Move ${escapeHtml(group.name)} down" title="Move down">↓</button>`
+    : "";
+  return `<div class="group-head">
+    <button class="group-toggle" type="button" data-group-toggle="${escapeHtml(group.id)}" aria-expanded="${collapsed ? "false" : "true"}">
+      <span class="group-caret" aria-hidden="true">${collapsed ? "▸" : "▾"}</span>
+      <span class="group-name">${escapeHtml(group.name)}</span>
+    </button>
+    <span class="group-actions">
+      ${up}${down}
+      <button class="icon-btn" type="button" data-group-rename="${escapeHtml(group.id)}" aria-label="Rename ${escapeHtml(group.name)}" title="Rename">✎</button>
+      <button class="icon-btn" type="button" data-group-delete="${escapeHtml(group.id)}" aria-label="Delete ${escapeHtml(group.name)}" title="Delete group">✕</button>
+    </span>
+  </div>`;
+}
+
+function renderList(opts) {
+  const force = Boolean(opts && opts.force);
+  if (!force && draggingMind) return;
+  if (!force && renamingGroup && $("list").querySelector("[data-rename]")) return;
+  const q = state.search.trim().toLowerCase();
+  const groups = state.groups || [];
+  const collapsed = collapsedGroups();
+  const visible = state.minds.filter((m) => mindMatchesSearch(m, q));
+  const sig = JSON.stringify({
+    q,
+    groups,
+    collapsed: [...collapsed],
+    renamingGroup,
+    rows: visible.map((m) => [
+      m.username, m.preview, m.loop_running, m.thinking, wakeIsAhead(m.next_wake_after),
+      m.latest_message_id, m.username === state.selected, mindGroupId(m),
+    ]),
+  });
+  if (sig === state.listSig) return;
+  state.listSig = sig;
+  const list = $("list");
+  const focused = document.activeElement && document.activeElement.dataset
+    ? (document.activeElement.dataset.name || document.activeElement.dataset.move || "")
+    : "";
+  if (!state.minds.length && !groups.length) {
+    list.innerHTML = `<div class="empty-list">No minds yet. Use + to create one.</div>`;
+    return;
+  }
+  if (q && !visible.length) {
+    list.innerHTML = `<div class="empty-list">No matches.</div>`;
+    return;
+  }
+  const byGroup = new Map();
+  const ungrouped = [];
+  for (const m of visible) {
+    const gid = mindGroupId(m);
+    if (!gid) ungrouped.push(m);
+    else {
+      if (!byGroup.has(gid)) byGroup.set(gid, []);
+      byGroup.get(gid).push(m);
+    }
+  }
+  const parts = [];
+  if (!groups.length) {
+    parts.push(visible.map(mindRowHtml).join(""));
+  } else {
+    const showUngrouped = q ? ungrouped.length > 0 : true;
+    if (showUngrouped) {
+      parts.push(`<section class="ungrouped" data-drop="" data-drop-label="Ungrouped">
+        <div class="group-head">
+          <span class="group-toggle" style="pointer-events:none">
+            <span class="group-caret" aria-hidden="true"></span>
+            <span class="group-name">Ungrouped</span>
+          </span>
+        </div>
+        ${ungrouped.map(mindRowHtml).join("") || `<div class="group-empty">Drop a mind here to ungroup it</div>`}
+      </section>`);
+    }
+    groups.forEach((group, index) => {
+      const members = byGroup.get(group.id) || [];
+      if (q && !members.length) return;
+      const shut = collapsed.has(group.id) && !q;
+      parts.push(`<section class="group${renamingGroup === group.id ? " renaming" : ""}" data-group-id="${escapeHtml(group.id)}" data-drop="${escapeHtml(group.id)}">
+        ${groupHeadHtml(group, shut, index, groups.length)}
+        ${shut ? "" : (members.map(mindRowHtml).join("") || `<div class="group-empty">Drop a mind here</div>`)}
+      </section>`);
+    });
+  }
+  if (!parts.join("")) {
+    list.innerHTML = `<div class="empty-list">${state.minds.length ? "No matches." : "No minds yet. Use + to create one."}</div>`;
+    return;
+  }
+  list.innerHTML = parts.join("");
   if (focused) {
-    const again = list.querySelector(`[data-name="${CSS.escape(focused)}"]`);
+    const again = list.querySelector(`[data-name="${CSS.escape(focused)}"], [data-move="${CSS.escape(focused)}"]`);
     if (again) again.focus();
   }
+}
+
+function closeMoveMenu() {
+  const menu = $("move-menu");
+  if (!menu) return;
+  menu.hidden = true;
+  menu.innerHTML = "";
+  if (moveMenuFor) {
+    const btn = $("list").querySelector(`[data-move="${CSS.escape(moveMenuFor)}"]`);
+    if (btn) btn.setAttribute("aria-expanded", "false");
+  }
+  moveMenuFor = "";
+}
+
+function openMoveMenu(username, anchor) {
+  const menu = $("move-menu");
+  const mind = state.minds.find((m) => m.username === username);
+  if (!menu || !mind) return;
+  if (moveMenuFor === username && !menu.hidden) {
+    closeMoveMenu();
+    return;
+  }
+  closeMoveMenu();
+  moveMenuFor = username;
+  const currentGroup = mindGroupId(mind);
+  const items = [`<div class="move-kicker">Move to</div>`];
+  items.push(`<button type="button" role="menuitem" data-assign="" aria-current="${currentGroup ? "false" : "true"}">Ungrouped</button>`);
+  for (const group of state.groups || []) {
+    items.push(`<button type="button" role="menuitem" data-assign="${escapeHtml(group.id)}" aria-current="${currentGroup === group.id ? "true" : "false"}">${escapeHtml(group.name)}</button>`);
+  }
+  if (!(state.groups || []).length) {
+    items.push(`<button type="button" role="menuitem" data-new-group="1">New group…</button>`);
+  }
+  menu.innerHTML = items.join("");
+  menu.hidden = false;
+  const rect = anchor.getBoundingClientRect();
+  const top = Math.min(rect.bottom + 4, window.innerHeight - menu.offsetHeight - 8);
+  const left = Math.min(rect.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 8);
+  menu.style.top = Math.max(8, top) + "px";
+  menu.style.left = Math.max(8, left) + "px";
+  anchor.setAttribute("aria-expanded", "true");
+}
+
+async function assignMindGroup(username, groupId) {
+  const data = await api(`/api/minds/${encodeURIComponent(username)}/group`, {
+    method: "POST",
+    body: { group_id: groupId || null },
+  });
+  if (data.groups) state.groups = data.groups;
+  if (data.mind) replaceMind(data.mind);
+  else await refreshMinds();
+  fillGroupSelect(current());
+}
+
+function fillGroupSelect(m) {
+  const sel = $("m-group");
+  if (!sel) return;
+  const currentId = mindGroupId(m);
+  const opts = [`<option value="">Ungrouped</option>`];
+  for (const group of state.groups || []) {
+    opts.push(`<option value="${escapeHtml(group.id)}">${escapeHtml(group.name)}</option>`);
+  }
+  sel.innerHTML = opts.join("");
+  sel.value = currentId;
+}
+
+function showGroupForm() {
+  hideCreate();
+  $("group-form").hidden = false;
+  $("new-group").setAttribute("aria-expanded", "true");
+  $("group-name").focus();
+}
+
+function hideGroupForm() {
+  $("group-form").hidden = true;
+  $("new-group").setAttribute("aria-expanded", "false");
+}
+
+function startRenameGroup(id) {
+  renamingGroup = id;
+  state.listSig = "";
+  renderList({ force: true });
+  const input = $("list").querySelector(`[data-rename="${CSS.escape(id)}"]`);
+  if (input) {
+    input.focus();
+    input.select();
+  }
+}
+
+async function finishRenameGroup(id, value) {
+  const name = (value || "").trim();
+  const group = groupById(id);
+  renamingGroup = "";
+  if (!group || !name || name === group.name) {
+    state.listSig = "";
+    renderList();
+    return;
+  }
+  try {
+    const data = await api(`/api/groups/${encodeURIComponent(id)}`, {
+      method: "POST",
+      body: { name },
+    });
+    state.groups = data.groups || state.groups;
+    state.listSig = "";
+    renderList();
+    fillGroupSelect(current());
+  } catch (err) {
+    toast(err.message);
+    state.listSig = "";
+    renderList();
+  }
+}
+
+async function moveGroup(id, delta) {
+  const ids = (state.groups || []).map((g) => g.id);
+  const i = ids.indexOf(id);
+  const j = i + delta;
+  if (i < 0 || j < 0 || j >= ids.length) return;
+  const next = ids.slice();
+  const swap = next[i];
+  next[i] = next[j];
+  next[j] = swap;
+  const data = await api("/api/groups/reorder", { method: "POST", body: { ids: next } });
+  state.groups = data.groups || state.groups;
+  state.listSig = "";
+  renderList();
 }
 
 function subtitle(m) {
@@ -1872,6 +2236,7 @@ function fillMindDrawer(m, opts) {
   if (force || !sameMind || !mindFormBusy()) {
     const mode = m.config.llm_mode || "manual";
     fillMindLlmFields(m, mode);
+    fillGroupSelect(m);
     $("m-messaging").checked = m.config.mind_messaging_enabled !== false;
     if (!$("m-brave").matches(":focus")) {
       $("m-brave").value = "";
@@ -1968,6 +2333,7 @@ function toggleDrawer(which) {
 async function refreshMinds() {
   const data = await api("/api/minds");
   state.minds = data.minds || [];
+  state.groups = data.groups || [];
   if (state.selected && !current()) {
     state.selected = "";
     localStorage.removeItem("marmot.selected");
@@ -2106,6 +2472,7 @@ async function pollMessages() {
 }
 
 function showCreate() {
+  hideGroupForm();
   const form = $("create-form");
   const wasHidden = form.hidden;
   form.hidden = false;
@@ -2405,8 +2772,10 @@ async function onMindModeChange() {
 
 function replaceMind(mind) {
   const i = state.minds.findIndex((m) => m.username === mind.username);
-  if (i >= 0) state.minds[i] = mind;
-  else state.minds.unshift(mind);
+  if (i >= 0) {
+    if (mind.group_id === undefined) mind = { ...mind, group_id: state.minds[i].group_id };
+    state.minds[i] = mind;
+  } else state.minds.unshift(mind);
   state.listSig = "";
   renderList();
   updateChrome();
@@ -2419,10 +2788,35 @@ async function toggleLoop(name, running) {
 }
 
 $("new-mind").addEventListener("click", () => {
+  hideGroupForm();
   if ($("create-form").hidden) showCreate();
   else hideCreate();
 });
 $("create-cancel").addEventListener("click", hideCreate);
+$("new-group").addEventListener("click", () => {
+  hideCreate();
+  if ($("group-form").hidden) showGroupForm();
+  else hideGroupForm();
+});
+$("group-cancel").addEventListener("click", hideGroupForm);
+$("group-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const name = $("group-name").value.trim();
+  try {
+    const data = await api("/api/groups", { method: "POST", body: { name } });
+    $("group-name").value = "";
+    hideGroupForm();
+    state.groups = data.groups || state.groups;
+    state.listSig = "";
+    await refreshMinds();
+    const created = data.group && data.group.id
+      ? $("list").querySelector(`[data-group-id="${CSS.escape(data.group.id)}"]`)
+      : null;
+    if (created) created.scrollIntoView({ block: "nearest" });
+  } catch (err) {
+    toast(err.message);
+  }
+});
 $("empty-create").addEventListener("click", showCreate);
 $("empty-settings").addEventListener("click", () => toggleDrawer("defaults"));
 $("open-defaults").addEventListener("click", () => toggleDrawer("defaults"));
@@ -2445,8 +2839,153 @@ $("back").addEventListener("click", () => {
 });
 
 $("list").addEventListener("click", (e) => {
+  if (suppressRowClick) {
+    suppressRowClick = false;
+    return;
+  }
+  const move = e.target.closest("[data-move]");
+  if (move) {
+    e.preventDefault();
+    openMoveMenu(move.dataset.move, move);
+    return;
+  }
+  const toggle = e.target.closest("[data-group-toggle]");
+  if (toggle) {
+    const id = toggle.dataset.groupToggle;
+    const ids = collapsedGroups();
+    if (ids.has(id)) ids.delete(id);
+    else ids.add(id);
+    setCollapsedGroups(ids);
+    state.listSig = "";
+    renderList();
+    return;
+  }
+  const rename = e.target.closest("[data-group-rename]");
+  if (rename) {
+    startRenameGroup(rename.dataset.groupRename);
+    return;
+  }
+  const del = e.target.closest("[data-group-delete]");
+  if (del) {
+    const group = groupById(del.dataset.groupDelete);
+    if (!group || !confirm(`Delete group ${group.name}? Its minds stay and become ungrouped.`)) return;
+    api(`/api/groups/${encodeURIComponent(group.id)}`, { method: "DELETE" })
+      .then((data) => {
+        state.groups = data.groups || [];
+        if (data.minds) state.minds = data.minds;
+        state.listSig = "";
+        renderList();
+        fillGroupSelect(current());
+      })
+      .catch((err) => toast(err.message));
+    return;
+  }
+  const up = e.target.closest("[data-group-up]");
+  if (up) {
+    moveGroup(up.dataset.groupUp, -1).catch((err) => toast(err.message));
+    return;
+  }
+  const down = e.target.closest("[data-group-down]");
+  if (down) {
+    moveGroup(down.dataset.groupDown, 1).catch((err) => toast(err.message));
+    return;
+  }
   const row = e.target.closest(".row");
   if (row) selectMind(row.dataset.name).catch((err) => toast(err.message));
+});
+
+$("list").addEventListener("keydown", (e) => {
+  const input = e.target.closest("[data-rename]");
+  if (!input) return;
+  if (e.key === "Enter") {
+    e.preventDefault();
+    finishRenameGroup(input.dataset.rename, input.value);
+  } else if (e.key === "Escape") {
+    e.preventDefault();
+    renamingGroup = "";
+    state.listSig = "";
+    renderList({ force: true });
+  }
+});
+$("list").addEventListener("focusout", (e) => {
+  const input = e.target.closest("[data-rename]");
+  if (!input) return;
+  const id = input.dataset.rename;
+  setTimeout(() => {
+    if (renamingGroup === id) finishRenameGroup(id, input.value);
+  }, 0);
+});
+
+$("list").addEventListener("dragstart", (e) => {
+  const row = e.target.closest(".row");
+  if (!row) return;
+  draggingMind = row.dataset.name || "";
+  suppressRowClick = true;
+  row.classList.add("dragging");
+  e.dataTransfer.effectAllowed = "move";
+  e.dataTransfer.setData("text/plain", draggingMind);
+  e.dataTransfer.setData("application/x-marmot-mind", draggingMind);
+});
+$("list").addEventListener("dragend", () => {
+  draggingMind = "";
+  $("list").querySelectorAll(".drop-target").forEach((el) => el.classList.remove("drop-target"));
+  $("list").querySelectorAll(".dragging").forEach((el) => el.classList.remove("dragging"));
+  state.listSig = "";
+  renderList({ force: true });
+  setTimeout(() => { suppressRowClick = false; }, 0);
+});
+$("list").addEventListener("dragover", (e) => {
+  if (!draggingMind) return;
+  const zone = e.target.closest("[data-drop]");
+  if (!zone) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = "move";
+  $("list").querySelectorAll(".drop-target").forEach((el) => {
+    if (el !== zone) el.classList.remove("drop-target");
+  });
+  zone.classList.add("drop-target");
+});
+$("list").addEventListener("dragleave", (e) => {
+  const zone = e.target.closest("[data-drop]");
+  if (!zone) return;
+  if (zone.contains(e.relatedTarget)) return;
+  zone.classList.remove("drop-target");
+});
+$("list").addEventListener("drop", (e) => {
+  if (!draggingMind) return;
+  const zone = e.target.closest("[data-drop]");
+  if (!zone) return;
+  e.preventDefault();
+  const username = draggingMind;
+  const groupId = zone.dataset.drop || "";
+  draggingMind = "";
+  zone.classList.remove("drop-target");
+  assignMindGroup(username, groupId).catch((err) => toast(err.message));
+});
+
+$("move-menu").addEventListener("click", (e) => {
+  const neu = e.target.closest("[data-new-group]");
+  if (neu) {
+    closeMoveMenu();
+    showGroupForm();
+    return;
+  }
+  const item = e.target.closest("[data-assign]");
+  if (!item || !moveMenuFor) return;
+  const username = moveMenuFor;
+  const groupId = item.dataset.assign || "";
+  closeMoveMenu();
+  assignMindGroup(username, groupId).catch((err) => toast(err.message));
+});
+document.addEventListener("mousedown", (e) => {
+  if ($("move-menu").hidden) return;
+  if ($("move-menu").contains(e.target) || e.target.closest("[data-move]")) return;
+  closeMoveMenu();
+});
+$("m-group").addEventListener("change", () => {
+  const m = current();
+  if (!m) return;
+  assignMindGroup(m.username, $("m-group").value).catch((err) => toast(err.message));
 });
 
 $("search").addEventListener("input", () => {
@@ -2701,6 +3240,15 @@ document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
   if (state.drawer) {
     closeDrawer();
+    return;
+  }
+  if (!$("move-menu").hidden) {
+    closeMoveMenu();
+    return;
+  }
+  if (!$("group-form").hidden) {
+    hideGroupForm();
+    $("new-group").focus();
     return;
   }
   if (!$("create-form").hidden) {

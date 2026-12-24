@@ -14,7 +14,8 @@ Minds still run on their own. `plan_next_wake` schedules the next tick. A human 
 
 | Path | What |
 |------|------|
-| `code/app.py` | Flask app: UI, settings, per-mind chat API |
+| `code/app.py` | Flask app: UI, settings, groups, per-mind chat API |
+| `code/groups.py` | Sidebar groups in `data/settings.json` |
 | `code/minds.py` | Loop threads, wake on a human message, uptime, auto/manual LLM resolution |
 | `code/agent.py` | One think-loop tick |
 | `code/transcript.py` | Timestamped transcript and the runtime wake line |
@@ -46,6 +47,7 @@ Port: `MARMOT_PORT` or `--port` (default **5050**). Data dir: `data/` (override 
 ## Architecture
 
 - **No login.** This is a local app. The human’s display name lives in `data/settings.json`.
+- **Sidebar groups.** Groups are host UI only. `data/settings.json` holds an ordered `groups` list of `{id, name}` and a `mind_groups` map of lowercase username to group id. A missing or unknown id means ungrouped, so existing minds need no migration. `GET /api/minds` returns `groups` and each mind’s `group_id`. Create, rename, reorder, and delete groups with `/api/groups`. `POST /api/minds/<name>/group` with `group_id` or `null` moves a mind. Deleting a group never deletes its minds; they become ungrouped. Deleting a mind drops its assignment.
 - **One chat per mind**, stored in `data/minds/{name}/mind.db`. Deleting a mind removes the chat, memory, and uploads. Mind-to-mind mail lives in `mind_messages` in that same database and is never written to `messages`.
 - **Mind-to-mind mail.** `list_minds`, `send_mind_message`, `read_mind_messages`, and `save_mind_file` stay in the harness. Each mind has `mind_messaging_enabled` (default true). When it is false, that mind cannot list, send, or save mind mail, and other minds cannot see it or deliver to it. Unread incoming mail is shown after the human chat, with sender, timestamp, `message_id`, `thread_id`, text, and attachment names and sizes, then marked read after a successful tick. Attachments are copied by the host into `data/shared/transfers/<transfer_id>/` as immutable files. The recipient pulls one into its own `/workspace` with `save_mind_file` (default `/workspace/inbox/<sender>/<file>`). One mind never writes into another mind's workspace, and containers do not share a writable mount. A deleted sender does not remove already-delivered mail or those transfer files.
 - **Mind-mail wakes.** A human message still wakes a mind immediately. A mind message with `wake=true` wakes the recipient only when the loop is running, the mind is not already thinking, and the next scheduled wake is more than 300 seconds away. A sleep that ends within 5 minutes is left alone. Early mind-triggered wakes are rate-limited per pair and by consecutive mind wakes without a human message. The message is still delivered when the wake is skipped. The wake reason is `message from mind <sender>`.
@@ -71,6 +73,8 @@ Port: `MARMOT_PORT` or `--port` (default **5050**). Data dir: `data/` (override 
 ## UI
 
 The page is one file, `code/templates/index.html`: plain CSS and one script. No build step and no framework.
+
+The sidebar can group minds. With no groups, the list stays a flat set of rows. After a group exists, muted section headers sit above each group, and an Ungrouped section is a drop zone for moving a mind back out. **New group** is next to **+**. A group header can collapse, rename, reorder, or delete the group. Drag a mind row onto a group or onto Ungrouped. The row menu and the Group field in mind settings do the same move without dragging. Search still matches name and preview, and hides a group that has no matching minds.
 
 Human messages are the light bubbles, aligned to the end of the thread. The mind’s messages are darker, with a border, aligned to the start. A run of messages from the same speaker shows the name once. Timestamps use the host zone from `GET /api/settings` (`time_zone`). The thread stays where the reader left it unless they are already near the bottom; “New messages” jumps down. Enter sends, Shift+Enter inserts a newline. Below 800px the window shows either the mind list or the open chat, and the settings drawer covers that pane while it is open.
 

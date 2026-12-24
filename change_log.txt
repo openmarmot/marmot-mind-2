@@ -1,4 +1,7 @@
 -----------------------
+december 24 2026
+- the sidebar can group minds. groups live in settings.json, a deleted group leaves its minds in place as ungrouped, and a mind can be dragged or moved into a group or back out. search still matches name and preview and hides a group with no matching minds
+-----------------------
 december 23 2026
 - an early wake keeps a still-future next_wake_after when the mind does not call plan_next_wake. the status line names that previously planned local time and reason. the 5-minute fallback still applies when the wake is missing, invalid, or already due
 - minds can message each other through a separate inbox. each mind can firewall that mail. attachments are copied by the host into an immutable transfer directory, and the recipient saves a file into its own workspace. a mind message wakes the recipient early only when the next scheduled wake is more than 5 minutes away

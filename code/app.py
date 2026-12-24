@@ -9,12 +9,24 @@ import argparse
 import json
 import os
 import sys
+import threading
 
 from flask import Flask, jsonify, render_template, request, send_file
 from werkzeug.serving import WSGIRequestHandler
 
 from attachments import MAX_IMAGE_BYTES, discard_uploads, store_uploads
 from clock import zone_label, zone_name
+from groups import (
+    assign_mind,
+    create_group,
+    delete_group,
+    group_id_for,
+    prune_mind_groups,
+    public_groups,
+    rename_group,
+    reorder_groups,
+    unassign_mind,
+)
 from llm_auto import (
     apply_legacy_llm_fields,
     auto_llm_mode,
@@ -37,6 +49,7 @@ MAX_TEXT = 16000
 
 _minds: MindManager | None = None
 _settings_path: str | None = None
+_settings_lock = threading.Lock()
 
 
 def _load_system_prompt() -> str:
@@ -89,6 +102,15 @@ def _write_settings(data: dict) -> None:
         json.dump(data, f, indent=2)
         f.write("\n")
     os.replace(tmp, _settings_path)
+
+
+def _mutate_settings(mutator):
+    """Read, change, and write settings.json under one lock."""
+    with _settings_lock:
+        data = _read_settings()
+        result = mutator(data)
+        _write_settings(data)
+        return result, data
 
 
 def _public_max_context(value):
@@ -199,10 +221,12 @@ def _mind_or_404(username: str):
     return rt, None
 
 
-def _sorted_minds() -> list:
+def _sorted_minds(settings: dict | None = None) -> list:
+    settings = _read_settings() if settings is None else settings
     rows = []
     for rt in _minds.all():
         snap = rt.snapshot()
+        snap["group_id"] = group_id_for(settings, snap["username"])
         preview = snap.get("preview") or {}
         stamp = preview.get("at") or snap.get("created_at") or ""
         rows.append((stamp, snap["username"].lower(), snap))
@@ -211,6 +235,31 @@ def _sorted_minds() -> list:
     dated.sort(key=lambda item: item[0], reverse=True)
     undated.sort(key=lambda item: item[1])
     return [item[2] for item in dated + undated]
+
+
+def _groups_payload(settings: dict | None = None) -> dict:
+    settings = _read_settings() if settings is None else settings
+    names = _minds.usernames() if _minds else []
+    if prune_mind_groups(settings, names):
+        try:
+            with _settings_lock:
+                latest = _read_settings()
+                if prune_mind_groups(latest, names):
+                    _write_settings(latest)
+                settings = latest
+        except Exception:
+            pass
+    return {
+        "groups": public_groups(settings),
+        "minds": _sorted_minds(settings),
+    }
+
+
+def _mind_with_group(rt, settings: dict | None = None) -> dict:
+    settings = _read_settings() if settings is None else settings
+    snap = rt.snapshot()
+    snap["group_id"] = group_id_for(settings, snap["username"])
+    return snap
 
 
 def create_app(data_dir: str | None = None) -> Flask:
@@ -257,34 +306,37 @@ def create_app(data_dir: str | None = None) -> Flask:
         body = request.get_json(silent=True)
         if not isinstance(body, dict):
             return jsonify({"error": "JSON object body required"}), 400
-        data = _read_settings()
-
         try:
-            data, _ = migrate_settings(data)
-            if "auto_llm_mode" in body:
-                data["auto_llm_mode"] = parse_auto_llm_mode(body.get("auto_llm_mode"))
-            else:
-                data["auto_llm_mode"] = auto_llm_mode(data)
-            if "auto_providers" in body:
-                data["auto_providers"] = parse_providers_payload(
-                    body.get("auto_providers"),
-                    parse_context=_parse_max_context,
-                )
-            elif any(key in body for key in ("llm_base_url", "llm_model", "max_context")):
-                apply_legacy_llm_fields(data, body, parse_context=_parse_max_context)
-            if "brave_api_key" in body:
-                key = (body.get("brave_api_key") or "").strip()
-                if key:
-                    data["brave_api_key"] = key
+            def mutate(data):
+                migrated, _ = migrate_settings(data)
+                data.clear()
+                data.update(migrated)
+                if "auto_llm_mode" in body:
+                    data["auto_llm_mode"] = parse_auto_llm_mode(body.get("auto_llm_mode"))
                 else:
-                    data.pop("brave_api_key", None)
+                    data["auto_llm_mode"] = auto_llm_mode(data)
+                if "auto_providers" in body:
+                    data["auto_providers"] = parse_providers_payload(
+                        body.get("auto_providers"),
+                        parse_context=_parse_max_context,
+                    )
+                elif any(key in body for key in ("llm_base_url", "llm_model", "max_context")):
+                    apply_legacy_llm_fields(data, body, parse_context=_parse_max_context)
+                if "brave_api_key" in body:
+                    key = (body.get("brave_api_key") or "").strip()
+                    if key:
+                        data["brave_api_key"] = key
+                    else:
+                        data.pop("brave_api_key", None)
+                if "display_name" in body:
+                    name = (body.get("display_name") or "").strip()[:40]
+                    data["display_name"] = name or "You"
+                _sync_legacy_llm_keys(data)
+                return data
+
+            _, data = _mutate_settings(mutate)
         except ValueError as e:
             return jsonify({"error": str(e)}), 400
-        if "display_name" in body:
-            name = (body.get("display_name") or "").strip()[:40]
-            data["display_name"] = name or "You"
-        _sync_legacy_llm_keys(data)
-        _write_settings(data)
         return jsonify({"ok": True, "settings": _public_settings(data)})
 
     @app.get("/api/settings/providers/health")
@@ -297,7 +349,67 @@ def create_app(data_dir: str | None = None) -> Flask:
 
     @app.get("/api/minds")
     def api_minds():
-        return jsonify({"minds": _sorted_minds()})
+        return jsonify(_groups_payload())
+
+    @app.get("/api/groups")
+    def api_groups():
+        payload = _groups_payload()
+        return jsonify({"groups": payload["groups"]})
+
+    @app.post("/api/groups")
+    def api_groups_create():
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify({"error": "JSON object body required"}), 400
+        try:
+            group, data = _mutate_settings(lambda settings: create_group(settings, body.get("name")))
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
+        except FileExistsError as e:
+            return jsonify({"error": str(e)}), 409
+        return jsonify({"ok": True, "group": group, "groups": public_groups(data)}), 201
+
+    @app.post("/api/groups/reorder")
+    def api_groups_reorder():
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify({"error": "JSON object body required"}), 400
+        try:
+            groups, data = _mutate_settings(lambda settings: reorder_groups(settings, body.get("ids")))
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
+        return jsonify({"ok": True, "groups": groups or public_groups(data)})
+
+    @app.post("/api/groups/<group_id>")
+    def api_groups_rename(group_id):
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify({"error": "JSON object body required"}), 400
+        try:
+            group, data = _mutate_settings(
+                lambda settings: rename_group(settings, group_id, body.get("name"))
+            )
+        except FileNotFoundError:
+            return jsonify({"error": "unknown group"}), 404
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
+        except FileExistsError as e:
+            return jsonify({"error": str(e)}), 409
+        return jsonify({"ok": True, "group": group, "groups": public_groups(data)})
+
+    @app.delete("/api/groups/<group_id>")
+    def api_groups_delete(group_id):
+        try:
+            deleted, data = _mutate_settings(lambda settings: delete_group(settings, group_id))
+        except FileNotFoundError:
+            return jsonify({"error": "unknown group"}), 404
+        payload = _groups_payload(data)
+        return jsonify({
+            "ok": True,
+            "id": deleted["id"],
+            "groups": payload["groups"],
+            "minds": payload["minds"],
+        })
 
     @app.post("/api/minds")
     def api_minds_create():
@@ -332,7 +444,7 @@ def create_app(data_dir: str | None = None) -> Flask:
             "ok": True,
             "started": started,
             "warning": warning,
-            "mind": rt.snapshot(),
+            "mind": _mind_with_group(rt),
         }), 201
 
     @app.get("/api/minds/<username>/container")
@@ -347,7 +459,7 @@ def create_app(data_dir: str | None = None) -> Flask:
         rt, err = _mind_or_404(username)
         if err:
             return err
-        return jsonify(rt.snapshot())
+        return jsonify(_mind_with_group(rt))
 
     @app.post("/api/minds/<username>/config")
     def api_mind_config(username):
@@ -373,7 +485,31 @@ def create_app(data_dir: str | None = None) -> Flask:
                 rt.store.set_config("mind_messaging_enabled", flag)
         except ValueError as e:
             return jsonify({"error": str(e)}), 400
-        return jsonify({"ok": True, "mind": rt.snapshot()})
+        return jsonify({"ok": True, "mind": _mind_with_group(rt)})
+
+    @app.post("/api/minds/<username>/group")
+    def api_mind_group(username):
+        rt, err = _mind_or_404(username)
+        if err:
+            return err
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify({"error": "JSON object body required"}), 400
+        if "group_id" not in body:
+            return jsonify({"error": "group_id required"}), 400
+        try:
+            _, data = _mutate_settings(
+                lambda settings: assign_mind(settings, rt.username, body.get("group_id"))
+            )
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
+        except FileNotFoundError:
+            return jsonify({"error": "unknown group"}), 404
+        return jsonify({
+            "ok": True,
+            "mind": _mind_with_group(rt, data),
+            "groups": public_groups(data),
+        })
 
     @app.post("/api/minds/<username>/start")
     def api_mind_start(username):
@@ -384,7 +520,7 @@ def create_app(data_dir: str | None = None) -> Flask:
             rt.start()
         except Exception as e:
             return jsonify({"error": str(e)}), 400
-        return jsonify({"ok": True, "mind": rt.snapshot()})
+        return jsonify({"ok": True, "mind": _mind_with_group(rt)})
 
     @app.post("/api/minds/<username>/stop")
     def api_mind_stop(username):
@@ -392,7 +528,7 @@ def create_app(data_dir: str | None = None) -> Flask:
         if err:
             return err
         rt.stop()
-        return jsonify({"ok": True, "mind": rt.snapshot()})
+        return jsonify({"ok": True, "mind": _mind_with_group(rt)})
 
     @app.post("/api/minds/<username>/tick")
     def api_mind_tick(username):
@@ -405,7 +541,7 @@ def create_app(data_dir: str | None = None) -> Flask:
             return jsonify({"error": str(e)}), 400
         except Exception as e:
             return jsonify({"error": str(e)}), 500
-        return jsonify({"status": status, "mind": rt.snapshot()})
+        return jsonify({"status": status, "mind": _mind_with_group(rt)})
 
     @app.delete("/api/minds/<username>")
     def api_mind_delete(username):
@@ -413,6 +549,10 @@ def create_app(data_dir: str | None = None) -> Flask:
             name = _minds.delete(username)
         except FileNotFoundError:
             return jsonify({"error": "unknown mind"}), 404
+        try:
+            _mutate_settings(lambda settings: unassign_mind(settings, name))
+        except Exception:
+            pass
         return jsonify({"ok": True, "username": name})
 
     @app.get("/api/minds/<username>/messages")
@@ -573,7 +713,7 @@ class QuietRequestHandler(WSGIRequestHandler):
         path = self.path.split("?", 1)[0]
         if "/files/" in path:
             return
-        if path in ("/api/minds", "/health") and str(code).startswith("2"):
+        if path in ("/api/minds", "/api/groups", "/health") and str(code).startswith("2"):
             return
         if path.endswith("/messages") and str(code).startswith("2"):
             return

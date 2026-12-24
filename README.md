@@ -12,7 +12,7 @@ The first run needs a container runtime (Docker by default). `./start.sh` builds
 
 Open **http://127.0.0.1:5050/**
 
-- The left pane is your minds. Create one with **+**.
+- The left pane is your minds. Create one with **+**. Use the folder button to add a sidebar group, then drag a mind into it or pick a group from the mind’s settings. Deleting a group leaves its minds in place.
 - The main pane is that mind’s chat. The composer takes text, images, and other files (attach, paste, or drop).
 - **Mind inbox** (the envelope in the chat header) shows messages between minds. Those messages stay out of the human chat.
 - **Settings** (the gear in the chat header) is that mind’s LLM mode, endpoint, context window, search key, mind-to-mind messaging toggle, uptime, and what it has been doing.
