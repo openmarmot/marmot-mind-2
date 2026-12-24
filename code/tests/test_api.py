@@ -247,6 +247,8 @@ class ApiTests(unittest.TestCase):
         self.assertIn("Web Search", html)
         self.assertIn("Mind inbox", html)
         self.assertIn("Allow mind-to-mind messages", html)
+        self.assertIn("New group", html)
+        self.assertIn("Sidebar group", html)
         self.assertIn("Auto LLM Settings", html)
         self.assertIn("first_healthy", html)
         self.assertIn("Add Provider", html)
