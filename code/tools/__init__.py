@@ -174,9 +174,9 @@ def _normalize_atem_name(name: str) -> str | None:
     return None
 
 
-def _append_atem_call(calls: list, name: str, args: dict):
+def _append_atem_call(calls: list, name: str, args: dict, id_prefix: str = "call_atem"):
     calls.append({
-        "id": f"call_atem_{len(calls) + 1}",
+        "id": f"{id_prefix}_{len(calls) + 1}",
         "type": "function",
         "function": {
             "name": name,
@@ -231,6 +231,133 @@ def promote_atem_tool_calls(content: str) -> tuple[str, list]:
         _append_atem_call(calls, name or raw, _invoke_args(tail))
         cleaned = cleaned[:unclosed.start()]
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    return cleaned, calls
+
+
+# Inkling writes a tool call as one object in the reply text:
+# {"name":"plan_next_wake","args":{"delay_seconds":180*60,"reason":"..."}}
+# The product is not JSON. A known tool is lifted and the object is not
+# posted. An unknown name stays in the text. A value that is still not JSON
+# after that product, such as an unquoted id, stays too.
+_INLINE_CALL_RE = re.compile(
+    r'\{\s*"name"\s*:\s*"([^"]+)"\s*,\s*"args"\s*:'
+)
+
+
+def _in_json_string(text: str, index: int) -> bool:
+    in_str = False
+    esc = False
+    for c in text[:index]:
+        if in_str:
+            if esc:
+                esc = False
+            elif c == "\\":
+                esc = True
+            elif c == '"':
+                in_str = False
+        elif c == '"':
+            in_str = True
+    return in_str
+
+
+def _scan_json_object(text: str, start: int) -> int | None:
+    """End index after the object that starts at `{`, or None when it is open."""
+    if start >= len(text) or text[start] != "{":
+        return None
+    depth = 0
+    in_str = False
+    esc = False
+    for i in range(start, len(text)):
+        c = text[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif c == "\\":
+                esc = True
+            elif c == '"':
+                in_str = False
+            continue
+        if c == '"':
+            in_str = True
+        elif c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+    return None
+
+
+def _relax_bare_products(fragment: str) -> str:
+    """Replace a bare N * M value with its product. Text inside strings stays."""
+    out = []
+    i = 0
+    in_str = False
+    esc = False
+    while i < len(fragment):
+        c = fragment[i]
+        if in_str:
+            out.append(c)
+            if esc:
+                esc = False
+            elif c == "\\":
+                esc = True
+            elif c == '"':
+                in_str = False
+            i += 1
+            continue
+        if c == '"':
+            in_str = True
+            out.append(c)
+            i += 1
+            continue
+        match = re.match(r"(\d+)\s*\*\s*(\d+)", fragment[i:])
+        if match:
+            out.append(str(int(match.group(1)) * int(match.group(2))))
+            i += match.end()
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def promote_inline_json_tool_calls(content: str) -> tuple[str, list]:
+    """Lift {"name","args"} objects whose name is a known tool.
+
+    Returns the reply with those objects removed, and OpenAI-shaped tool
+    calls. An unknown name is left where it was written. delay_seconds may
+    be an integer or N * 60, with spaces around the star. Prose around the
+    object stays.
+    """
+    if not content or '"name"' not in content or '"args"' not in content:
+        return content, []
+    calls = []
+    pieces = []
+    pos = 0
+    for match in _INLINE_CALL_RE.finditer(content):
+        start = match.start()
+        if start < pos or _in_json_string(content, start):
+            continue
+        end = _scan_json_object(content, start)
+        if end is None:
+            continue
+        name = _normalize_atem_name(match.group(1))
+        if not name:
+            continue
+        try:
+            obj = json.loads(_relax_bare_products(content[start:end]))
+        except Exception:
+            continue
+        args = obj.get("args") if isinstance(obj, dict) else None
+        if not isinstance(args, dict):
+            continue
+        pieces.append(content[pos:start])
+        _append_atem_call(calls, name, args, id_prefix="call_json")
+        pos = end
+    if not calls:
+        return content, []
+    pieces.append(content[pos:])
+    cleaned = re.sub(r"\n{3,}", "\n\n", "".join(pieces)).strip()
     return cleaned, calls
 
 

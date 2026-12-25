@@ -33,6 +33,7 @@ from tools import (
     merge_promoted_tool_calls,
     parse_tool_args,
     promote_atem_tool_calls,
+    promote_inline_json_tool_calls,
 )
 from tools.context import ToolContext
 from tools.mind_tools import resolve_next_wake
@@ -420,6 +421,13 @@ def _extract_llm_message(data) -> tuple[dict | None, str | None]:
     content = msg.get("content")
     if isinstance(content, str) and "<atem:" in content.lower():
         cleaned, lifted = promote_atem_tool_calls(content)
+        if lifted or cleaned != content:
+            msg["content"] = cleaned or None
+            if lifted:
+                msg["tool_calls"] = merge_promoted_tool_calls(msg.get("tool_calls"), lifted)
+    content = msg.get("content")
+    if isinstance(content, str) and '"name"' in content and '"args"' in content:
+        cleaned, lifted = promote_inline_json_tool_calls(content)
         if lifted or cleaned != content:
             msg["content"] = cleaned or None
             if lifted:

@@ -963,6 +963,141 @@ class AtemToolCallTests(unittest.TestCase):
         self.assertTrue(all("<atem:" not in text for text in posted))
         self.assertIn("That tool is not available.", posted)
 
+    def test_inline_json_wake_multiplies_and_drops_the_object(self):
+        content = (
+            '{"name":"plan_next_wake","args":{"delay_seconds":180*60,'
+            '"reason":"Track fleet flight Moon→L5. Arrival ~2029-07-17 '
+            '(~29 sim days / 174 real min). Hauler is binding constraint '
+            '(4 days to floor) - watch closely."}}'
+        )
+        msg, err = agent._extract_llm_message({
+            "choices": [{"message": {"role": "assistant", "content": content}}]
+        })
+        self.assertIsNone(err)
+        self.assertIsNone(msg["content"])
+        self.assertEqual(msg["tool_calls"][0]["function"]["name"], "plan_next_wake")
+        args = json.loads(msg["tool_calls"][0]["function"]["arguments"])
+        self.assertEqual(args["delay_seconds"], 10800)
+        self.assertIn("binding constraint", args["reason"])
+
+    def test_inline_json_keeps_prose_and_a_spaced_product(self):
+        content = (
+            "Fleet is filed and about to depart."
+            '{"name":"plan_next_wake","args":{"delay_seconds":50 * 60,'
+            '"reason":"confirm launch"}}'
+            " Then track arrival."
+        )
+        msg, err = agent._extract_llm_message({
+            "choices": [{"message": {"role": "assistant", "content": content}}]
+        })
+        self.assertIsNone(err)
+        self.assertEqual(
+            msg["content"],
+            "Fleet is filed and about to depart. Then track arrival.",
+        )
+        self.assertNotIn("plan_next_wake", msg["content"])
+        args = json.loads(msg["tool_calls"][0]["function"]["arguments"])
+        self.assertEqual(args["delay_seconds"], 3000)
+        self.assertEqual(args["reason"], "confirm launch")
+
+    def test_inline_json_product_inside_a_string_stays_text(self):
+        content = '{"name":"run_terminal","args":{"command":"echo 2 * 3"}}'
+        msg, err = agent._extract_llm_message({
+            "choices": [{"message": {"role": "assistant", "content": content}}]
+        })
+        self.assertIsNone(err)
+        self.assertIsNone(msg["content"])
+        args = json.loads(msg["tool_calls"][0]["function"]["arguments"])
+        self.assertEqual(args["command"], "echo 2 * 3")
+
+    def test_inline_json_dotted_name_is_the_tool(self):
+        content = (
+            '{"name":"plan_next_wake.plan","args":{"delay_seconds":90,'
+            '"reason":"soon"}}'
+        )
+        msg, err = agent._extract_llm_message({
+            "choices": [{"message": {"role": "assistant", "content": content}}]
+        })
+        self.assertIsNone(err)
+        self.assertEqual(msg["tool_calls"][0]["function"]["name"], "plan_next_wake")
+        args = json.loads(msg["tool_calls"][0]["function"]["arguments"])
+        self.assertEqual(args["delay_seconds"], 90)
+
+    def test_inline_json_unknown_name_stays_in_the_text(self):
+        content = '{"name":"read_terminal","args":{"command":"cat file"}}'
+        msg, err = agent._extract_llm_message({
+            "choices": [{"message": {"role": "assistant", "content": content}}]
+        })
+        self.assertIsNone(err)
+        self.assertEqual(msg["content"], content)
+        self.assertIsNone(msg.get("tool_calls"))
+
+    def test_inline_json_unquoted_value_stays_in_the_text(self):
+        content = (
+            '{"name":"read_mind_messages","args":{"limit":5,'
+            '"thread_id":fde89941738a833b}}'
+        )
+        msg, err = agent._extract_llm_message({
+            "choices": [{"message": {"role": "assistant", "content": content}}]
+        })
+        self.assertIsNone(err)
+        self.assertEqual(msg["content"], content)
+        self.assertIsNone(msg.get("tool_calls"))
+
+    def test_inline_json_duplicate_of_a_server_call_runs_once(self):
+        content = (
+            '{"name":"plan_next_wake","args":{"delay_seconds":120,'
+            '"reason":"check the market"}}'
+        )
+        msg, err = agent._extract_llm_message({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": content,
+                    "tool_calls": [{
+                        "id": "call_server",
+                        "type": "function",
+                        "function": {
+                            "name": "plan_next_wake",
+                            "arguments": (
+                                '{"delay_seconds": 120, "reason": "check the market"}'
+                            ),
+                        },
+                    }],
+                }
+            }]
+        })
+        self.assertIsNone(err)
+        self.assertIsNone(msg["content"])
+        self.assertEqual(len(msg["tool_calls"]), 1)
+        self.assertEqual(msg["tool_calls"][0]["id"], "call_server")
+
+    def test_think_loop_runs_inline_json_wake_and_does_not_post_it(self):
+        self.store.add_message("human", "come back later")
+        leaked = (
+            '{"name":"plan_next_wake","args":{"delay_seconds":40*60,'
+            '"reason":"confirm the launch"}}'
+        )
+        turn1 = _fake_response(200, {
+            "choices": [{"message": {"role": "assistant", "content": leaked}}]
+        })
+        turn2 = _fake_response(200, {
+            "choices": [{"message": {"role": "assistant", "content": "Scheduled."}}]
+        })
+        with mock.patch("agent.requests.post", side_effect=[turn1, turn2]):
+            status = agent.run_think_loop(
+                self.store,
+                "You are a mind.",
+                human_name="Andrew",
+                session_seconds=10,
+                total_uptime=10,
+            )
+        self.assertIn("tools=plan_next_wake", status)
+        self.assertNotIn("no_wake_plan", status)
+        self.assertEqual(self.store.get_state("next_wake_reason"), "confirm the launch")
+        posted = [m["text"] for m in self.store.recent_messages(10) if m["author"] == "mind"]
+        self.assertEqual(posted, ["Scheduled."])
+
 
 if __name__ == "__main__":
     unittest.main()
