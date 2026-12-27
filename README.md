@@ -16,7 +16,7 @@ Open **http://127.0.0.1:5050/**
 - The main pane is that mind’s chat. The composer takes text, images, and other files (attach, paste, or drop).
 - **Mind inbox** (the envelope in the chat header) shows messages between minds. Those messages stay out of the human chat.
 - **Settings** (the gear in the chat header) is that mind’s LLM mode, endpoint, context window, search key, mind-to-mind messaging toggle, uptime, and what it has been doing.
-- The gear at the bottom sets your name and the system-wide Auto LLM settings (routing mode and an ordered provider list) that Auto minds use live. A new mind starts on Auto.
+- The gear at the bottom sets your name and the system-wide Auto LLM settings (routing mode and an ordered provider list) that Auto minds use live. Disable a provider to take it out of rotation without deleting its endpoint, model, or health URL. A new mind starts on Auto.
 
 A mind does not think until it has an endpoint and a model and the loop is started. **Start** is in the header when the loop is off, and in settings.
 

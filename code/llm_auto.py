@@ -61,6 +61,7 @@ def empty_provider() -> dict:
         "llm_model": "",
         "max_context": None,
         "health_check_url": "",
+        "enabled": True,
     }
 
 
@@ -68,8 +69,26 @@ def _text(value) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+def parse_enabled(value) -> bool:
+    """True when omitted. Raises ValueError for anything other than a bool."""
+    if value is None:
+        return True
+    if isinstance(value, bool):
+        return value
+    raise ValueError("enabled must be true or false")
+
+
+def provider_enabled(provider: dict | None) -> bool:
+    if not isinstance(provider, dict):
+        return False
+    try:
+        return parse_enabled(provider.get("enabled"))
+    except ValueError:
+        return True
+
+
 def normalize_provider(raw, *, parse_context=None) -> dict:
-    """One provider object. Raises ValueError when max_context is garbage."""
+    """One provider object. Raises ValueError when max_context or enabled is garbage."""
     if not isinstance(raw, dict):
         raise ValueError("each auto provider must be an object")
     provider = empty_provider()
@@ -81,6 +100,8 @@ def normalize_provider(raw, *, parse_context=None) -> dict:
             provider["max_context"] = parse_context(raw.get("max_context"))
         else:
             provider["max_context"] = coerce_max_context(raw.get("max_context"))
+    if "enabled" in raw:
+        provider["enabled"] = parse_enabled(raw.get("enabled"))
     return provider
 
 
@@ -93,6 +114,8 @@ def public_provider(raw) -> dict:
             provider["llm_base_url"] = fix_url(raw.get("llm_base_url") or "")
             provider["llm_model"] = _text(raw.get("llm_model"))
             provider["health_check_url"] = fix_url(raw.get("health_check_url") or "")
+            if isinstance(raw.get("enabled"), bool):
+                provider["enabled"] = raw.get("enabled")
         return provider
 
 
@@ -100,6 +123,10 @@ def provider_complete(provider: dict | None) -> bool:
     if not isinstance(provider, dict):
         return False
     return bool(_text(provider.get("llm_base_url")) and _text(provider.get("llm_model")))
+
+
+def provider_routable(provider: dict | None) -> bool:
+    return provider_complete(provider) and provider_enabled(provider)
 
 
 def _legacy_provider(data: dict) -> dict | None:
@@ -114,6 +141,7 @@ def _legacy_provider(data: dict) -> dict | None:
         "llm_model": model,
         "max_context": context,
         "health_check_url": health,
+        "enabled": True,
     }
 
 
@@ -139,7 +167,7 @@ def providers_from_settings(data: dict | None) -> list[dict]:
 
 
 def configured_providers(data: dict | None) -> list[dict]:
-    return [p for p in providers_from_settings(data) if provider_complete(p)]
+    return [p for p in providers_from_settings(data) if provider_routable(p)]
 
 
 def first_configured_provider(data: dict | None) -> dict | None:
@@ -154,7 +182,10 @@ def auto_llm_ready(data: dict | None) -> bool:
 def public_auto_settings(data: dict | None) -> dict:
     data = data or {}
     providers = providers_from_settings(data)
-    primary = first_configured_provider(data) or (providers[0] if providers else empty_provider())
+    primary = first_configured_provider(data)
+    if primary is None:
+        complete = [p for p in providers if provider_complete(p)]
+        primary = empty_provider() if complete else (providers[0] if providers else empty_provider())
     return {
         "auto_llm_mode": auto_llm_mode(data),
         "auto_providers": providers,
@@ -198,6 +229,11 @@ def migrate_settings(data: dict | None) -> tuple[dict, bool]:
         elif "max_context" in data:
             data.pop("max_context", None)
             changed = True
+    else:
+        for key in ("llm_base_url", "llm_model", "max_context"):
+            if key in data:
+                data.pop(key, None)
+                changed = True
     return data, changed
 
 
@@ -279,7 +315,10 @@ def check_provider_health(provider: dict | None, *, timeout: float = HEALTH_TIME
         "llm_model": provider["llm_model"],
         "max_context": provider["max_context"],
         "health_check_url": provider["health_check_url"],
+        "enabled": provider_enabled(provider),
     }
+    if not provider_enabled(provider):
+        return {**base, "healthy": False, "state": "disabled", "detail": "disabled"}
     if not provider_complete(provider):
         return {**base, "healthy": False, "state": "unchecked", "detail": "incomplete"}
     url = provider["health_check_url"]
