@@ -272,7 +272,7 @@ def interpret_health_response(status_code: int, payload) -> dict:
 
 
 def check_provider_health(provider: dict | None, *, timeout: float = HEALTH_TIMEOUT) -> dict:
-    """Health of one provider. Empty health URL means assumed available."""
+    """Health of one provider. Empty health URL is unverified but still usable."""
     provider = public_provider(provider or {})
     base = {
         "llm_base_url": provider["llm_base_url"],
@@ -284,7 +284,7 @@ def check_provider_health(provider: dict | None, *, timeout: float = HEALTH_TIME
         return {**base, "healthy": False, "state": "unchecked", "detail": "incomplete"}
     url = provider["health_check_url"]
     if not url:
-        return {**base, "healthy": True, "state": "healthy", "detail": "assumed available"}
+        return {**base, "healthy": True, "state": "unverified", "detail": "no health check URL"}
     try:
         response = requests.get(url, timeout=timeout)
     except requests.Timeout:

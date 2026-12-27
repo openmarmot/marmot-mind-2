@@ -1,4 +1,7 @@
 -----------------------
+december 27 2026
+- auto llm providers with a blank health check url are labeled unverified. they stay usable for first-healthy routing. check health counts them separately from providers that actually passed a health check
+-----------------------
 december 25 2026
 - inkling sometimes writes a tool call as {"name","args"} text in the reply. a known tool in that object is run, and the object is not posted. delay_seconds may be an integer or N * 60. prose around the object is still delivered. an unknown name stays in the text, as does an object that is still not JSON after that product
 -----------------------

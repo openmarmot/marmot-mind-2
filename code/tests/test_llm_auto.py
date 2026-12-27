@@ -91,14 +91,15 @@ class HealthParsingTests(unittest.TestCase):
         self.assertFalse(slow["healthy"])
         self.assertIn("timeout", slow["detail"])
 
-    def test_empty_health_url_is_assumed_available(self):
+    def test_empty_health_url_is_unverified_but_usable(self):
         result = check_provider_health({
             "llm_base_url": "http://llm.example/v1",
             "llm_model": "demo",
             "health_check_url": "",
         })
         self.assertTrue(result["healthy"])
-        self.assertEqual(result["detail"], "assumed available")
+        self.assertEqual(result["state"], "unverified")
+        self.assertEqual(result["detail"], "no health check URL")
 
     def test_incomplete_provider_is_unchecked(self):
         result = check_provider_health({"llm_base_url": "http://llm.example/v1", "llm_model": ""})
@@ -178,6 +179,26 @@ class FirstHealthyRoutingTests(unittest.TestCase):
         with mock.patch("llm_auto.requests.get", return_value=_http_response(200, TENSORFOLD_OK)):
             chosen = resolve_first_healthy(self.settings)
         self.assertEqual(chosen["llm_model"], "model-one")
+
+    def test_unverified_provider_is_still_routable(self):
+        self.settings["auto_providers"][0]["health_check_url"] = ""
+        with mock.patch("llm_auto.requests.get", side_effect=AssertionError("blank health URL should not be fetched")):
+            chosen = resolve_first_healthy(self.settings)
+        self.assertEqual(chosen["llm_model"], "model-one")
+        self.assertEqual(chosen["llm_base_url"], "http://one.example/v1")
+
+    def test_falls_back_to_unverified_when_first_is_unhealthy(self):
+        self.settings["auto_providers"][1]["health_check_url"] = ""
+
+        def fake_get(url, timeout=None):
+            if "one.example" in url:
+                return _http_response(503, {"status": "error"})
+            raise AssertionError("unverified fallback should not be fetched")
+
+        with mock.patch("llm_auto.requests.get", side_effect=fake_get):
+            chosen = resolve_first_healthy(self.settings)
+        self.assertEqual(chosen["llm_model"], "model-two")
+        self.assertEqual(chosen["max_context"], 16000)
 
 
 class AutoTickRoutingTests(unittest.TestCase):
@@ -367,8 +388,9 @@ class SettingsMigrationApiTests(unittest.TestCase):
         with mock.patch("llm_auto.requests.get", side_effect=fake_get):
             body = client.get("/api/settings/providers/health").get_json()
         self.assertEqual(body["providers"][0]["state"], "warming")
-        self.assertEqual(body["providers"][1]["state"], "healthy")
-        self.assertEqual(body["providers"][1]["detail"], "assumed available")
+        self.assertEqual(body["providers"][1]["state"], "unverified")
+        self.assertTrue(body["providers"][1]["healthy"])
+        self.assertEqual(body["providers"][1]["detail"], "no health check URL")
 
     def test_migrate_helper_and_provider_list(self):
         data, changed = migrate_settings({

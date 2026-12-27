@@ -563,6 +563,7 @@
   }
   .health-status.checking { color: var(--accent); }
   .health-status.ok { color: var(--ok); }
+  .health-status.warn { color: #d4c4a0; }
   .health-status.error { color: var(--danger); }
   .health-status.pulse, .health-badge.pulse {
     animation: health-pulse .75s ease-out;
@@ -595,6 +596,7 @@
   .health-badge.healthy { color: var(--ok); border-color: #2a6a4e; }
   .health-badge.unhealthy { color: var(--danger); border-color: #6e4040; }
   .health-badge.warming { color: #e0b15a; border-color: #6a5428; }
+  .health-badge.unverified { color: #d4c4a0; border-color: #5c5648; }
   .health-badge.unchecked { color: var(--faint); }
   .health-badge.checking { color: var(--accent); border-color: #3d5a99; }
   .health-detail {
@@ -2088,8 +2090,28 @@ function healthClock(date) {
 function healthSummary(rows) {
   const list = rows || [];
   if (!list.length) return "no providers configured";
-  const healthy = list.filter((row) => row && row.state === "healthy").length;
-  return healthy + "/" + list.length + " healthy";
+  const counts = { healthy: 0, unverified: 0, warming: 0, unhealthy: 0, unchecked: 0 };
+  list.forEach((row) => {
+    const state = (row && row.state) || "unchecked";
+    if (Object.prototype.hasOwnProperty.call(counts, state)) counts[state] += 1;
+    else counts.unchecked += 1;
+  });
+  if (counts.healthy === list.length) return counts.healthy + "/" + list.length + " healthy";
+  const parts = [];
+  if (counts.healthy) parts.push(counts.healthy + " healthy");
+  if (counts.unverified) parts.push(counts.unverified + " unverified");
+  if (counts.warming) parts.push(counts.warming + " warming");
+  if (counts.unhealthy) parts.push(counts.unhealthy + " unhealthy");
+  if (counts.unchecked) parts.push(counts.unchecked + " unchecked");
+  return parts.join(", ") || "no providers configured";
+}
+
+function healthStatusKind(rows) {
+  const list = rows || [];
+  if (!list.length) return "";
+  if (list.every((row) => row && row.state === "healthy")) return "ok";
+  if (list.some((row) => row && (row.state === "unhealthy" || row.state === "warming"))) return "error";
+  return "warn";
 }
 
 function setHealthStatus(text, kind) {
@@ -2123,8 +2145,9 @@ function healthBadgeHtml(index) {
   const label = stateName === "healthy" ? "healthy"
     : stateName === "unhealthy" ? "unhealthy"
     : stateName === "warming" ? "warming"
+    : stateName === "unverified" ? "unverified"
     : "unchecked";
-  const detail = healthDetailText(row);
+  const detail = healthDetailText(row) || (stateName === "unverified" ? "no health check URL" : "");
   const title = detail ? ` title="${escapeHtml(detail)}"` : "";
   const note = detail ? `<span class="health-detail"${title}>${escapeHtml(detail)}</span>` : "";
   return `<span class="provider-health"><span class="health-badge ${escapeHtml(label)}" data-health-index="${index}"${title}>${escapeHtml(label)}</span>${note}</span>`;
@@ -2227,10 +2250,7 @@ async function refreshProviderHealth(opts) {
     toast(message);
   } else {
     const summary = healthSummary(providerHealth);
-    const kind = !providerHealth.length ? ""
-      : providerHealth.every((row) => row && row.state === "healthy") ? "ok"
-      : "error";
-    setHealthStatus("Checked " + stamp + " — " + summary, kind);
+    setHealthStatus("Checked " + stamp + " — " + summary, healthStatusKind(providerHealth));
   }
   pulseHealthFeedback();
   providerHealthBusy = false;
