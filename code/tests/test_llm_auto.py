@@ -8,9 +8,13 @@ import requests
 
 from app import create_app
 from llm_auto import (
+    auto_llm_ready,
     check_provider_health,
+    configured_providers,
+    first_configured_provider,
     interpret_health_response,
     migrate_settings,
+    normalize_provider,
     providers_from_settings,
     resolve_first_healthy,
 )
@@ -312,6 +316,7 @@ class SettingsMigrationApiTests(unittest.TestCase):
         self.assertEqual(body["auto_providers"][0]["llm_base_url"], "http://10.11.0.12:8888/v1")
         self.assertEqual(body["auto_providers"][0]["llm_model"], "Muse-Glimmer-1.5")
         self.assertEqual(body["auto_providers"][0]["max_context"], 32000)
+        self.assertTrue(body["auto_providers"][0]["enabled"])
         self.assertEqual(body["llm_model"], "Muse-Glimmer-1.5")
         with open(os.path.join(self.tmp.name, "settings.json"), encoding="utf-8") as f:
             saved = json.load(f)
@@ -341,6 +346,8 @@ class SettingsMigrationApiTests(unittest.TestCase):
         self.assertEqual(settings["auto_providers"][0]["llm_base_url"], "http://10.11.0.12:8888/v1")
         self.assertEqual(settings["auto_providers"][0]["health_check_url"], "http://10.11.0.12:8888/health")
         self.assertEqual(settings["auto_providers"][0]["max_context"], 32000)
+        self.assertTrue(settings["auto_providers"][0]["enabled"])
+        self.assertTrue(settings["auto_providers"][1]["enabled"])
         self.assertIsNone(settings["auto_providers"][1]["max_context"])
         bad_mode = client.post("/api/settings", json={"auto_llm_mode": "random"})
         self.assertEqual(bad_mode.status_code, 400)
@@ -404,3 +411,243 @@ class SettingsMigrationApiTests(unittest.TestCase):
             "llm_model": "ignored",
         })
         self.assertEqual(listed[0]["llm_model"], "a")
+        self.assertTrue(listed[0]["enabled"])
+
+
+class ProviderEnabledTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self._sandbox = os.environ.get("MARMOT_SANDBOX")
+        os.environ["MARMOT_SANDBOX"] = "off"
+        self.settings = {
+            "auto_llm_mode": "first_healthy",
+            "auto_providers": [
+                {
+                    "llm_base_url": "http://one.example/v1",
+                    "llm_model": "model-one",
+                    "max_context": 8000,
+                    "health_check_url": "http://one.example/health",
+                },
+                {
+                    "llm_base_url": "http://two.example/v1",
+                    "llm_model": "model-two",
+                    "max_context": 16000,
+                    "health_check_url": "http://two.example/health",
+                },
+            ],
+        }
+
+    def tearDown(self):
+        if self._sandbox is None:
+            os.environ.pop("MARMOT_SANDBOX", None)
+        else:
+            os.environ["MARMOT_SANDBOX"] = self._sandbox
+        self.tmp.cleanup()
+
+    def _write_settings(self, data):
+        path = os.path.join(self.tmp.name, "settings.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+            f.write("\n")
+
+    def _client(self):
+        flask = create_app(self.tmp.name)
+        flask.config["TESTING"] = True
+        return flask.test_client()
+
+    def test_omitted_enabled_defaults_true(self):
+        provider = normalize_provider({
+            "llm_base_url": "http://llm.example/v1",
+            "llm_model": "demo",
+        })
+        self.assertTrue(provider["enabled"])
+        listed = providers_from_settings({
+            "auto_providers": [{"llm_base_url": "http://a/v1", "llm_model": "a"}],
+        })
+        self.assertTrue(listed[0]["enabled"])
+        self.assertTrue(auto_llm_ready({
+            "auto_providers": [{"llm_base_url": "http://a/v1", "llm_model": "a"}],
+        }))
+
+    def test_non_bool_enabled_is_rejected(self):
+        with self.assertRaises(ValueError):
+            normalize_provider({
+                "llm_base_url": "http://llm.example/v1",
+                "llm_model": "demo",
+                "enabled": "no",
+            })
+        client = self._client()
+        bad = client.post("/api/settings", json={
+            "auto_providers": [{
+                "llm_base_url": "http://llm.example/v1",
+                "llm_model": "demo",
+                "enabled": "no",
+            }],
+        })
+        self.assertEqual(bad.status_code, 400)
+        self.assertIn("enabled", bad.get_json()["error"])
+
+    def test_disable_and_enable_via_api(self):
+        client = self._client()
+        saved = client.post("/api/settings", json={"auto_providers": self.settings["auto_providers"]})
+        self.assertEqual(saved.status_code, 200, saved.get_data(as_text=True))
+        providers = saved.get_json()["settings"]["auto_providers"]
+        providers[0]["enabled"] = False
+        disabled = client.post("/api/settings", json={"auto_providers": providers})
+        self.assertEqual(disabled.status_code, 200, disabled.get_data(as_text=True))
+        body = disabled.get_json()["settings"]
+        self.assertFalse(body["auto_providers"][0]["enabled"])
+        self.assertTrue(body["auto_providers"][1]["enabled"])
+        self.assertEqual(body["auto_providers"][0]["llm_model"], "model-one")
+        self.assertEqual(body["auto_providers"][0]["health_check_url"], "http://one.example/health")
+        self.assertEqual(body["llm_model"], "model-two")
+        self.assertEqual(body["llm_base_url"], "http://two.example/v1")
+        providers = body["auto_providers"]
+        providers[0]["enabled"] = True
+        enabled = client.post("/api/settings", json={"auto_providers": providers})
+        self.assertEqual(enabled.status_code, 200)
+        again = enabled.get_json()["settings"]
+        self.assertTrue(again["auto_providers"][0]["enabled"])
+        self.assertEqual(again["llm_model"], "model-one")
+
+    def test_resolve_skips_disabled_first_provider(self):
+        self.settings["auto_providers"][0]["enabled"] = False
+
+        def fake_get(url, timeout=None):
+            if "one.example" in url:
+                raise AssertionError("disabled provider should not be health-checked")
+            return _http_response(200, TENSORFOLD_OK)
+
+        with mock.patch("llm_auto.requests.get", side_effect=fake_get):
+            chosen = resolve_first_healthy(self.settings)
+        self.assertEqual(chosen["llm_model"], "model-two")
+        self.assertEqual(chosen["llm_base_url"], "http://two.example/v1")
+        self.assertEqual(chosen["max_context"], 16000)
+        self.assertEqual(first_configured_provider(self.settings)["llm_model"], "model-two")
+        self.assertEqual([p["llm_model"] for p in configured_providers(self.settings)], ["model-two"])
+
+    def test_all_disabled_is_not_ready(self):
+        self.settings["auto_providers"][0]["enabled"] = False
+        self.settings["auto_providers"][1]["enabled"] = False
+        with mock.patch("llm_auto.requests.get", side_effect=AssertionError("disabled providers should not be fetched")):
+            self.assertIsNone(resolve_first_healthy(self.settings))
+        self.assertFalse(auto_llm_ready(self.settings))
+        self.assertEqual(configured_providers(self.settings), [])
+        self.assertIsNone(first_configured_provider(self.settings))
+
+    def test_disabled_health_skips_http(self):
+        provider = {
+            "llm_base_url": "http://one.example/v1",
+            "llm_model": "model-one",
+            "health_check_url": "http://one.example/health",
+            "enabled": False,
+        }
+        with mock.patch("llm_auto.requests.get", side_effect=AssertionError("disabled provider should not be fetched")):
+            result = check_provider_health(provider)
+        self.assertFalse(result["healthy"])
+        self.assertEqual(result["state"], "disabled")
+        self.assertEqual(result["detail"], "disabled")
+        self.assertFalse(result["enabled"])
+
+    def test_health_endpoint_marks_disabled(self):
+        client = self._client()
+        providers = [dict(item) for item in self.settings["auto_providers"]]
+        providers[0]["enabled"] = False
+        client.post("/api/settings", json={"auto_providers": providers})
+
+        def fake_get(url, timeout=None):
+            if "one.example" in url:
+                raise AssertionError("disabled provider should not be fetched")
+            return _http_response(200, TENSORFOLD_OK)
+
+        with mock.patch("llm_auto.requests.get", side_effect=fake_get):
+            body = client.get("/api/settings/providers/health").get_json()
+        self.assertEqual(body["providers"][0]["state"], "disabled")
+        self.assertFalse(body["providers"][0]["healthy"])
+        self.assertEqual(body["providers"][0]["detail"], "disabled")
+        self.assertEqual(body["providers"][1]["state"], "healthy")
+
+    def test_disabled_state_persists_across_reload(self):
+        client = self._client()
+        providers = [dict(item) for item in self.settings["auto_providers"]]
+        providers[0]["enabled"] = False
+        saved = client.post("/api/settings", json={"auto_providers": providers})
+        self.assertEqual(saved.status_code, 200)
+        with open(os.path.join(self.tmp.name, "settings.json"), encoding="utf-8") as f:
+            stored = json.load(f)
+        self.assertFalse(stored["auto_providers"][0]["enabled"])
+        self.assertEqual(stored["llm_model"], "model-two")
+        reloaded = self._client()
+        body = reloaded.get("/api/settings").get_json()
+        self.assertFalse(body["auto_providers"][0]["enabled"])
+        self.assertTrue(body["auto_providers"][1]["enabled"])
+        self.assertEqual(body["auto_providers"][0]["llm_base_url"], "http://one.example/v1")
+        self.assertEqual(body["auto_providers"][0]["llm_model"], "model-one")
+        self.assertEqual(body["llm_model"], "model-two")
+        self.assertFalse(auto_llm_ready({
+            "auto_providers": [
+                {**providers[0], "enabled": False},
+                {**providers[1], "enabled": False},
+            ],
+        }))
+
+    def test_all_disabled_clears_legacy_primary_fields(self):
+        data, _ = migrate_settings({
+            "llm_base_url": "http://one.example/v1",
+            "llm_model": "model-one",
+            "max_context": 8000,
+            "auto_providers": [
+                {
+                    "llm_base_url": "http://one.example/v1",
+                    "llm_model": "model-one",
+                    "max_context": 8000,
+                    "enabled": False,
+                },
+            ],
+        })
+        self.assertNotIn("llm_base_url", data)
+        self.assertNotIn("llm_model", data)
+        self.assertNotIn("max_context", data)
+        client = self._client()
+        saved = client.post("/api/settings", json={
+            "auto_providers": [{
+                "llm_base_url": "http://one.example/v1",
+                "llm_model": "model-one",
+                "enabled": False,
+            }],
+        })
+        self.assertEqual(saved.status_code, 200)
+        body = saved.get_json()["settings"]
+        self.assertEqual(body["llm_base_url"], "")
+        self.assertEqual(body["llm_model"], "")
+        self.assertIsNone(body["max_context"])
+        self.assertFalse(body["auto_providers"][0]["enabled"])
+
+    def test_tick_skips_disabled_provider(self):
+        previous = os.environ.get("MARMOT_SANDBOX")
+        os.environ["MARMOT_SANDBOX"] = "off"
+        self.addCleanup(lambda: os.environ.__setitem__("MARMOT_SANDBOX", previous) if previous is not None else os.environ.pop("MARMOT_SANDBOX", None))
+        self.settings["auto_providers"][0]["enabled"] = False
+        store = MindStore(self.tmp.name, "ada")
+        store.set_config("llm_mode", "auto")
+        rt = MindRuntime(store, "You are a mind.", lambda: self.settings)
+        seen = {}
+
+        def fake_get(url, timeout=None):
+            if "one.example" in url:
+                raise AssertionError("disabled provider should not be health-checked")
+            return _http_response(200, TENSORFOLD_OK)
+
+        def fake_think(store, *args, **kwargs):
+            seen.update(kwargs)
+            return "turns=1 reply=no"
+
+        with mock.patch("llm_auto.requests.get", side_effect=fake_get):
+            with mock.patch("minds.run_think_loop", side_effect=fake_think):
+                status, again = rt.run_tick()
+        self.assertEqual(seen["llm"]["llm_model"], "model-two")
+        self.assertNotIn("llm_failed", status)
+        self.assertFalse(again)
+        self.assertTrue(rt.llm_ready())
+        self.assertEqual(rt.snapshot()["config"]["effective_llm"]["llm_model"], "model-two")
+        self.assertEqual(rt.snapshot()["config"]["effective_llm"]["provider_count"], 1)
