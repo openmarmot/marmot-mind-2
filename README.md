@@ -8,9 +8,29 @@ Fresh rebuild of the original marmot-mind concept that drops the chat room and f
 ./start.sh
 ```
 
-The first run needs a container runtime (Docker by default). `./start.sh` builds the tool-sandbox image when it is missing. `MARMOT_SANDBOX=off ./start.sh` skips that and runs tools on the host. Details are in [Sandbox](#sandbox).
+The first run asks for a password (8 characters or more) and stores a scrypt hash in `~/.config/marmot-mind-2/auth.json` with mode `0600`. The server will not listen until that hash exists. There is no anonymous mode.
 
-Open **http://127.0.0.1:5050/**
+The first run also needs a container runtime (Docker by default). `./start.sh` builds the tool-sandbox image when it is missing. `MARMOT_SANDBOX=off ./start.sh` skips that and runs tools on the host. Details are in [Sandbox](#sandbox).
+
+Open **http://127.0.0.1:5050/** and enter the password.
+
+Change the password later:
+
+```bash
+./start.sh --set-password
+```
+
+The settings drawer can also change it after you enter the current password. Mind loops keep running when you log out.
+
+| Flag / variable | Meaning | Default |
+| --- | --- | --- |
+| `--port` / `MARMOT_PORT` | Port | `5050` |
+| `--host` / `MARMOT_HOST` | Bind address | `0.0.0.0` |
+| `--config-dir` / `MARMOT_CONFIG_DIR` | Password hash directory | `~/.config/marmot-mind-2` |
+| `--cert` / `MARMOT_TLS_CERT` | TLS certificate | off |
+| `--key` / `MARMOT_TLS_KEY` | TLS private key | off |
+
+`--cert` and `--key` must be passed together. The config directory, certificate, and key must sit **outside this repository**. The server refuses a path inside the repo.
 
 - The left pane is your minds. Create one with **+**. Use the folder button to add a sidebar group, then drag a mind into it or pick a group from the mind’s settings. Deleting a group leaves its minds in place.
 - The main pane is that mind’s chat. The composer takes text, images, and other files (attach, paste, or drop).
@@ -48,6 +68,35 @@ Auto vs manual. A mind on **Auto** reads the system-wide provider list from the 
 State for each mind lives in `data/minds/{name}/` (the chat is in that mind’s `mind.db`). Defaults live in `data/settings.json`. Both are created on first run. Nothing is imported from marmot-mind.
 
 Uptime is the time the loop has actually been running, including the wait between wakes. Settings shows this run and the total across starts.
+
+## Security model
+
+- The process will not listen until a password hash exists. There is no anonymous mode.
+- The hash is scrypt (`N=16384`, `r=8`, `p=1`, `keylen=32`) in `auth.json`. The file is mode `0600`. The config directory is mode `0700`.
+- Password checks use `hmac.compare_digest` on the derived keys. Python’s `hashlib.scrypt` is the only hash function.
+- Five failed logins from one address start a backoff of 2s, 4s, 8s, … capped at 15 minutes. A locked-out attempt is rejected before the password is checked, including a correct password.
+- A successful login sets `mm_session`: random, `HttpOnly`, `SameSite=Strict`, `Path=/`, 12-hour absolute expiry, and `Secure` when TLS is on. Sessions live in server memory only. Logout clears the session.
+- State-changing requests must send an `Origin` whose host matches `Host` and whose scheme matches the server (http or https). `Referrer-Policy` is `same-origin` so the login form still sends that `Origin`.
+- Logged-out requests get the login page. The app and every `/api/*` route, including chat polling, are refused.
+- Responses send `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, and CSP `frame-ancestors 'none'`. A stricter Content-Security-Policy is not set, because the UI is one HTML file with inline CSS and script.
+- Mind loops, sandboxes, and chat data stay in the server process. Logging out does not stop a mind.
+- If the server binds to a non-loopback address without TLS, startup prints a warning: the password and the session cookie cross the network in cleartext. For anything but a trusted LAN, pass `--cert` and `--key`.
+- The password hash and any TLS certificate or key belong in `~/.config/marmot-mind-2/` (or a path you pass). They are not written into this repo or into `data/`. `.gitignore` also ignores `auth.json`, `session.json`, and common key and certificate names so a file dropped in the working tree is not committed by mistake.
+
+Without TLS the cookie is not marked `Secure`. A self-signed certificate, kept in the config directory:
+
+```bash
+mkdir -p ~/.config/marmot-mind-2
+openssl req -x509 -newkey rsa:2048 \
+  -keyout ~/.config/marmot-mind-2/key.pem \
+  -out ~/.config/marmot-mind-2/cert.pem \
+  -days 825 -nodes \
+  -subj "/CN=marmot-mind-2"
+chmod 600 ~/.config/marmot-mind-2/key.pem ~/.config/marmot-mind-2/cert.pem
+./start.sh \
+  --cert ~/.config/marmot-mind-2/cert.pem \
+  --key ~/.config/marmot-mind-2/key.pem
+```
 
 ## Sandbox
 

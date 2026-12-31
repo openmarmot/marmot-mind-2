@@ -6,10 +6,12 @@ set -e
 #   ./start.sh --port 5050
 #   ./start.sh --rebuild-sandbox
 #   ./start.sh --create alice --llm-url http://127.0.0.1:8000/v1 --llm-model my-model --start-loop
+#   ./start.sh --set-password
 #
 # Runtime and image come from code/sandbox.py (SandboxConfig.from_env).
 # MARMOT_SANDBOX=off skips the runtime check and the image build.
 # --rebuild-sandbox and MARMOT_SANDBOX_REBUILD=1 rebuild the image with --pull.
+# The password hash lives in ~/.config/marmot-mind-2 (or --config-dir / MARMOT_CONFIG_DIR).
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
@@ -19,17 +21,46 @@ log() {
 }
 
 REBUILD_SANDBOX=0
+SET_PASSWORD=0
+CONFIG_DIR="${MARMOT_CONFIG_DIR:-$HOME/.config/marmot-mind-2}"
 APP_ARGS=()
-for arg in "$@"; do
-    case "$arg" in
+while [ $# -gt 0 ]; do
+    case "$1" in
         --rebuild-sandbox)
             REBUILD_SANDBOX=1
+            shift
+            ;;
+        --set-password)
+            SET_PASSWORD=1
+            shift
+            ;;
+        --config-dir)
+            if [ $# -lt 2 ]; then
+                log "--config-dir needs a path."
+                exit 2
+            fi
+            CONFIG_DIR="$2"
+            shift 2
+            ;;
+        --config-dir=*)
+            CONFIG_DIR="${1#*=}"
+            shift
             ;;
         *)
-            APP_ARGS+=("$arg")
+            APP_ARGS+=("$1")
+            shift
             ;;
     esac
 done
+
+case "$CONFIG_DIR" in
+    "~") CONFIG_DIR="$HOME" ;;
+    "~/"*) CONFIG_DIR="$HOME/${CONFIG_DIR#~/}" ;;
+esac
+case "$CONFIG_DIR" in
+    /*) ;;
+    *) CONFIG_DIR="$SCRIPT_DIR/$CONFIG_DIR" ;;
+esac
 
 rebuild_flag=$(printf '%s' "${MARMOT_SANDBOX_REBUILD:-}" | tr '[:upper:]' '[:lower:]')
 case "$rebuild_flag" in
@@ -179,6 +210,47 @@ EOF
     log "Built $image."
 }
 
+setup_password() {
+    if [ ! -t 0 ]; then
+        log "Password setup needs an interactive terminal. Run ./start.sh from a shell."
+        exit 1
+    fi
+    log "The password hash is stored in ${CONFIG_DIR} (mode 0600), not in the repo."
+    local pass pass2
+    while true; do
+        read -r -s -p "Password (min 8 characters): " pass
+        echo
+        read -r -s -p "Confirm password: " pass2
+        echo
+        if [ "$pass" != "$pass2" ]; then
+            log "Passwords do not match."
+            continue
+        fi
+        if [ "${#pass}" -lt 8 ]; then
+            log "Use at least 8 characters."
+            continue
+        fi
+        break
+    done
+    printf '%s' "$pass" | python3 app.py --set-password-stdin --config-dir "$CONFIG_DIR"
+    unset pass pass2
+}
+
+if [ "$SET_PASSWORD" = "1" ]; then
+    if [ ! -d "venv" ]; then
+        log "Creating Python venv..."
+        python3 -m venv venv
+    fi
+    # shellcheck disable=SC1091
+    source venv/bin/activate
+    pip install --upgrade pip -q
+    pip install -r code/requirements.txt -q
+    cd code
+    setup_password
+    log "Password updated."
+    exit 0
+fi
+
 log "🐹 Starting Marmot Mind..."
 ensure_sandbox
 
@@ -193,6 +265,9 @@ pip install --upgrade pip -q
 pip install -r code/requirements.txt -q
 
 log "✅ Dependencies installed."
-log "🚀 Launching..."
 cd code
-exec python3 app.py "${APP_ARGS[@]}"
+if [ ! -f "${CONFIG_DIR}/auth.json" ]; then
+    setup_password
+fi
+log "🚀 Launching..."
+exec python3 app.py --config-dir "$CONFIG_DIR" "${APP_ARGS[@]}"

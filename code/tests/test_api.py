@@ -7,6 +7,7 @@ from PIL import Image
 
 import app as app_module
 from app import create_app
+from auth_support import make_authed_app
 from clock import zone_label, zone_name
 from attachments import store_upload
 from storage import MindStore, _parse_topic
@@ -215,9 +216,8 @@ class ApiTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self._sandbox = os.environ.get("MARMOT_SANDBOX")
         os.environ["MARMOT_SANDBOX"] = "off"
-        self.flask = create_app(self.tmp.name)
-        self.flask.config["TESTING"] = True
-        self.client = self.flask.test_client()
+        self.config = tempfile.TemporaryDirectory()
+        self.flask, self.client, _ = make_authed_app(self.tmp.name, self.config.name)
 
     def tearDown(self):
         if self._sandbox is None:
@@ -225,6 +225,7 @@ class ApiTests(unittest.TestCase):
         else:
             os.environ["MARMOT_SANDBOX"] = self._sandbox
         self.tmp.cleanup()
+        self.config.cleanup()
 
     def test_health_and_page(self):
         health = self.client.get("/health")

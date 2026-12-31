@@ -4,6 +4,7 @@ import tempfile
 import unittest
 
 from app import create_app
+from auth_support import login_client, make_authed_app
 from groups import (
     assign_mind,
     create_group,
@@ -42,9 +43,8 @@ class GroupApiTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self._sandbox = os.environ.get("MARMOT_SANDBOX")
         os.environ["MARMOT_SANDBOX"] = "off"
-        self.flask = create_app(self.tmp.name)
-        self.flask.config["TESTING"] = True
-        self.client = self.flask.test_client()
+        self.config = tempfile.TemporaryDirectory()
+        self.flask, self.client, _ = make_authed_app(self.tmp.name, self.config.name)
 
     def tearDown(self):
         if self._sandbox is None:
@@ -52,6 +52,7 @@ class GroupApiTests(unittest.TestCase):
         else:
             os.environ["MARMOT_SANDBOX"] = self._sandbox
         self.tmp.cleanup()
+        self.config.cleanup()
 
     def _settings(self):
         path = os.path.join(self.tmp.name, "settings.json")
@@ -186,9 +187,9 @@ class GroupApiTests(unittest.TestCase):
         self.assertEqual(stored["groups"][0]["name"], "core team")
         self.assertEqual(stored["mind_groups"]["ada"], group["id"])
 
-        again = create_app(self.tmp.name)
+        again = create_app(self.tmp.name, config_dir=self.config.name)
         again.config["TESTING"] = True
-        client = again.test_client()
+        client = login_client(again.test_client())
         listed = client.get("/api/minds").get_json()
         self.assertEqual(listed["groups"][0]["id"], group["id"])
         self.assertEqual(listed["groups"][0]["name"], "core team")

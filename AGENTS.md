@@ -14,7 +14,9 @@ Minds still run on their own. `plan_next_wake` schedules the next tick. A human 
 
 | Path | What |
 |------|------|
-| `code/app.py` | Flask app: UI, settings, groups, per-mind chat API |
+| `code/app.py` | Flask app: UI, login, settings, groups, per-mind chat API |
+| `code/auth.py` | Password hash, in-memory sessions, login rate limit |
+| `code/security.py` | Origin check and security headers |
 | `code/groups.py` | Sidebar groups in `data/settings.json` |
 | `code/minds.py` | Loop threads, wake on a human message, uptime, auto/manual LLM resolution |
 | `code/agent.py` | One think-loop tick |
@@ -36,17 +38,20 @@ Minds still run on their own. `plan_next_wake` schedules the next tick. A human 
 ```bash
 ./start.sh
 ./start.sh --rebuild-sandbox
+./start.sh --set-password
 ./start.sh --create alice --start-loop \
   --llm-url http://HOST:8000/v1 --llm-model MODEL
 ```
 
-Port: `MARMOT_PORT` or `--port` (default **5050**). Data dir: `data/` (override with `--data-dir`).
+Port: `MARMOT_PORT` or `--port` (default **5050**). Data dir: `data/` (override with `--data-dir`). Config dir for the password hash: `~/.config/marmot-mind-2/` (override with `--config-dir` or `MARMOT_CONFIG_DIR`). The first `./start.sh` asks for a password. The server will not listen until that hash exists.
+
+**Secrets stay outside the repo.** Never write passwords, password hashes, sessions, TLS keys, or certificates inside this repository, including under `data/`. The server refuses a config, cert, or key path that resolves inside the repo. `.gitignore` ignores `auth.json`, `session.json`, and common key names as a backstop.
 
 `./start.sh` reads the runtime and image from `code/sandbox.py` (`SandboxConfig.from_env`). It exits if that runtime is missing or the daemon is not reachable. It builds `marmot-mind:sandbox` when the image is missing, and does not rebuild it on later starts. `--rebuild-sandbox` or `MARMOT_SANDBOX_REBUILD=1` rebuilds with `--pull`. Existing mind containers keep their old base until they are recreated. `MARMOT_SANDBOX=off` skips the check and the build.
 
 ## Architecture
 
-- **No login.** This is a local app. The human’s display name lives in `data/settings.json`.
+- **Password login.** The web UI and every `/api/*` route require a session. There is no anonymous mode. The hash is scrypt (`N=16384`, `r=8`, `p=1`, `keylen=32`) in `auth.json` under the config dir, mode `0600`, directory mode `0700`. Verify with `hmac.compare_digest` on the derived key. Sessions are random 32-byte tokens in server memory only, cookie `mm_session` (`HttpOnly`, `SameSite=Strict`, `Path=/`, 12-hour absolute expiry, `Secure` only with TLS). Logout clears the session. Five failed logins from one IP start a backoff of 2s, 4s, 8s, … capped at 15 minutes; a blocked attempt is rejected before scrypt, even with the right password. State-changing requests must send an `Origin` whose host matches `Host` and whose scheme matches the server. `Referrer-Policy` is `same-origin` so the login form still sends Origin. Responses send `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, and CSP `frame-ancestors 'none'`. A full CSP is not set: the UI is one HTML file with inline CSS and script. Mind loops keep running regardless of browser login state. The human’s display name lives in `data/settings.json`. `./start.sh --set-password` changes the password. The settings drawer can change it after the current password is entered.
 - **Sidebar groups.** Groups are host UI only. `data/settings.json` holds an ordered `groups` list of `{id, name}` and a `mind_groups` map of lowercase username to group id. A missing or unknown id means ungrouped, so existing minds need no migration. `GET /api/minds` returns `groups` and each mind’s `group_id`. Create, rename, reorder, and delete groups with `/api/groups`. `POST /api/minds/<name>/group` with `group_id` or `null` moves a mind. Deleting a group never deletes its minds; they become ungrouped. Deleting a mind drops its assignment.
 - **One chat per mind**, stored in `data/minds/{name}/mind.db`. Deleting a mind removes the chat, memory, and uploads. Mind-to-mind mail lives in `mind_messages` in that same database and is never written to `messages`.
 - **Mind-to-mind mail.** `list_minds`, `send_mind_message`, `read_mind_messages`, and `save_mind_file` stay in the harness. Each mind has `mind_messaging_scope`: `all` (default), `group`, or `none`. Snapshots still expose `mind_messaging_enabled` as `scope != "none"`. A missing scope falls back to the old boolean: `False` is `none`, and `True` or unset is `all`. Mind A can see or message mind B only when both policies allow the pair. `none` on either side blocks it. If either side is `group`, both must share the same non-empty sidebar group; an ungrouped mind set to `group` cannot see or message anyone, and others cannot reach it. Two `all` minds can reach each other regardless of group. When the scope is `none`, that mind cannot list, send, or save mind mail, and other minds cannot see it or deliver to it. `group` still allows `save_mind_file` for mail already in the inbox. Moving a mind or deleting a group takes effect on the next list or send. Unread incoming mail is shown after the human chat, with sender, timestamp, `message_id`, `thread_id`, text, and attachment names and sizes, then marked read after a successful tick. Attachments are copied by the host into `data/shared/transfers/<transfer_id>/` as immutable files. The recipient pulls one into its own `/workspace` with `save_mind_file` (default `/workspace/inbox/<sender>/<file>`). One mind never writes into another mind's workspace, and containers do not share a writable mount. A deleted sender does not remove already-delivered mail or those transfer files.

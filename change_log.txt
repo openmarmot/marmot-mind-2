@@ -1,4 +1,7 @@
 -----------------------
+december 31 2026
+- the web ui now requires a password. the first start asks for one and stores a scrypt hash in ~/.config/marmot-mind-2, not in the repo. logged-out requests get the login page. sessions are httponly cookies in server memory, login failures back off, and state-changing requests must send a matching origin. ./start.sh --set-password changes the password. mind loops keep running after logout
+-----------------------
 december 27 2026
 - auto llm providers can be disabled without deleting the endpoint, model, or health url. disabled providers stay out of first-healthy routing, show a muted disabled badge, and check health counts them separately
 - auto llm providers with a blank health check url are labeled unverified. they stay usable for first-healthy routing. check health counts them separately from providers that actually passed a health check

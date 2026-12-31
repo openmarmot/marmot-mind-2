@@ -6,6 +6,7 @@ from unittest import mock
 
 import agent
 from app import create_app
+from auth_support import make_authed_app
 from minds import MindManager, MindRuntime
 from storage import MindStore
 
@@ -145,9 +146,8 @@ class AutoModeApiTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self._sandbox = os.environ.get("MARMOT_SANDBOX")
         os.environ["MARMOT_SANDBOX"] = "off"
-        self.flask = create_app(self.tmp.name)
-        self.flask.config["TESTING"] = True
-        self.client = self.flask.test_client()
+        self.config = tempfile.TemporaryDirectory()
+        self.flask, self.client, _ = make_authed_app(self.tmp.name, self.config.name)
 
     def tearDown(self):
         if self._sandbox is None:
@@ -155,6 +155,7 @@ class AutoModeApiTests(unittest.TestCase):
         else:
             os.environ["MARMOT_SANDBOX"] = self._sandbox
         self.tmp.cleanup()
+        self.config.cleanup()
 
     def _create(self, username="Ada"):
         resp = self.client.post("/api/minds", json={"username": username})

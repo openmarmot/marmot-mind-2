@@ -255,6 +255,7 @@
     display: flex; align-items: center; gap: 10px;
     padding: 10px 14px;
     border-top: 1px solid var(--line);
+    flex-wrap: wrap;
   }
   .me-name {
     flex: 1; width: auto; height: auto; min-width: 0;
@@ -784,6 +785,7 @@
           <path d="M9 1.8v1.6M9 14.6v1.6M1.8 9h1.6M14.6 9h1.6M3.7 3.7l1.1 1.1M13.2 13.2l1.1 1.1M13.2 4.8l1.1-1.1M3.7 14.3l1.1-1.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
         </svg>
       </button>
+      <button class="btn ghost small" id="logout" type="button">Log out</button>
     </div>
   </aside>
 
@@ -901,7 +903,27 @@
             </div>
           </div>
         </div>
+        <div class="settings-group">
+          <h3>Password</h3>
+          <p class="muted" style="margin:0">This password unlocks the web UI. Changing it signs out every other browser. Mind loops keep running.</p>
+          <label class="field">Current password
+            <input id="d-password-current" type="password" autocomplete="current-password">
+          </label>
+          <label class="field">New password
+            <input id="d-password-next" type="password" autocomplete="new-password">
+          </label>
+          <label class="field">Confirm new password
+            <input id="d-password-confirm" type="password" autocomplete="new-password">
+          </label>
+          <div class="row-btns">
+            <button class="btn ghost small" id="d-password-save" type="button">Change password</button>
+          </div>
+          <p class="save-status" id="d-password-status" role="status" aria-live="polite"></p>
+        </div>
         <p class="save-status" id="d-save-status" role="status" aria-live="polite"></p>
+        <div class="row-btns">
+          <button class="btn ghost" id="d-logout" type="button">Log out</button>
+        </div>
       </div>
       <div class="body" id="drawer-mind" hidden>
         <div class="settings-group">
@@ -1193,10 +1215,42 @@ async function api(path, opts = {}) {
     headers.set("Content-Type", "application/json");
     body = JSON.stringify(body);
   }
-  const res = await fetch(path, { method: opts.method || "GET", headers, body });
+  const res = await fetch(path, { method: opts.method || "GET", headers, body, credentials: "same-origin" });
+  if (res.status === 401) {
+    location.href = "/login";
+    throw new Error("login required");
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || res.statusText || "request failed");
   return data;
+}
+
+async function logout() {
+  try {
+    await fetch("/logout", { method: "POST", credentials: "same-origin" });
+  } catch (err) {}
+  location.href = "/login";
+}
+
+async function changePassword() {
+  const current = $("d-password-current").value;
+  const next = $("d-password-next").value;
+  const confirm = $("d-password-confirm").value;
+  const status = $("d-password-status");
+  if (next !== confirm) {
+    status.textContent = "New passwords do not match.";
+    return;
+  }
+  status.textContent = "Saving…";
+  try {
+    await api("/api/password", { method: "POST", body: { current, next } });
+    $("d-password-current").value = "";
+    $("d-password-next").value = "";
+    $("d-password-confirm").value = "";
+    status.textContent = "Password changed.";
+  } catch (err) {
+    status.textContent = err.message || "Could not change the password.";
+  }
 }
 
 function current() {
@@ -2895,6 +2949,9 @@ $("empty-create").addEventListener("click", showCreate);
 $("empty-settings").addEventListener("click", () => toggleDrawer("defaults"));
 $("open-defaults").addEventListener("click", () => toggleDrawer("defaults"));
 $("me-name").addEventListener("click", () => toggleDrawer("defaults"));
+$("logout").addEventListener("click", () => logout());
+$("d-logout").addEventListener("click", () => logout());
+$("d-password-save").addEventListener("click", () => changePassword());
 $("open-settings").addEventListener("click", () => toggleDrawer("mind"));
 $("close-drawer").addEventListener("click", closeDrawer);
 $("back").addEventListener("click", () => {
@@ -3403,6 +3460,7 @@ async function tick() {
     if (state.drawer === "mind") await refreshContainer();
     setOffline("");
   } catch (err) {
+    if (err && err.message === "login required") return;
     setOffline("Can’t reach Marmot. Retrying…");
   }
 }
