@@ -11,6 +11,7 @@ from PIL import Image
 
 import sandbox as sandbox_mod
 from app import create_app
+from auth_support import make_authed_app
 from attachments import store_upload
 from minds import MindManager
 from sandbox import (
@@ -424,8 +425,9 @@ class ContainerStatusTests(unittest.TestCase):
         sandbox_mod._IMAGE_CACHE.clear()
         self._sandbox = os.environ.get("MARMOT_SANDBOX")
         os.environ["MARMOT_SANDBOX"] = "off"
-        self.flask = create_app(self.tmp.name)
-        self.client = self.flask.test_client()
+        self.config = tempfile.TemporaryDirectory()
+        self.addCleanup(self.config.cleanup)
+        self.flask, self.client, _ = make_authed_app(self.tmp.name, self.config.name)
         created = self.client.post("/api/minds", json={"username": "Ada"})
         self.assertEqual(created.status_code, 201)
 

@@ -6,15 +6,30 @@ and wakes on a new message or on the schedule it set.
 """
 
 import argparse
+import getpass
 import json
 import os
 import sys
 import threading
 
-from flask import Flask, jsonify, render_template, request, send_file
+from flask import Flask, jsonify, redirect, render_template, request, send_file
 from werkzeug.serving import WSGIRequestHandler
 
 from attachments import MAX_IMAGE_BYTES, discard_uploads, store_uploads
+from auth import (
+    SESSION_COOKIE,
+    SESSION_TTL_SEC,
+    AuthError,
+    LoginLimiter,
+    SessionStore,
+    assert_outside_repo,
+    client_ip,
+    ensure_private_dir,
+    password_file_path,
+    resolve_config_dir,
+    verify_password,
+    write_password_file,
+)
 from clock import zone_label, zone_name
 from groups import (
     assign_mind,
@@ -40,6 +55,7 @@ from llm_auto import (
 from mind_mail import parse_messaging_scope, set_messaging_scope
 from minds import MindManager, valid_username
 from sandbox import describe_sandbox, mind_container_status
+from security import SAFE_METHODS, apply_security_headers, is_loopback_host, origin_ok
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(BASE_DIR)
@@ -263,7 +279,81 @@ def _mind_with_group(rt, settings: dict | None = None) -> dict:
     return snap
 
 
-def create_app(data_dir: str | None = None) -> Flask:
+def _tls_enabled(app: Flask) -> bool:
+    return bool(app.config.get("MARMOT_TLS"))
+
+
+def _session_token() -> str | None:
+    return request.cookies.get(SESSION_COOKIE)
+
+
+def _authed(app: Flask) -> bool:
+    store: SessionStore = app.config["MARMOT_SESSIONS"]
+    return store.get(_session_token()) is not None
+
+
+def _set_session_cookie(response, token: str, tls: bool, max_age: int):
+    response.set_cookie(
+        SESSION_COOKIE,
+        token,
+        max_age=max_age,
+        httponly=True,
+        samesite="Strict",
+        path="/",
+        secure=tls,
+    )
+    return response
+
+
+def _clear_session_cookie(response, tls: bool):
+    return _set_session_cookie(response, "", tls, 0)
+
+
+def _wants_json() -> bool:
+    path = request.path or ""
+    if path.startswith("/api/"):
+        return True
+    accept = (request.headers.get("Accept") or "").lower()
+    return "application/json" in accept and "text/html" not in accept
+
+
+def _unauthorized():
+    if _wants_json() or request.path.startswith("/api/") or request.path == "/health":
+        return jsonify({"error": "Unauthorized"}), 401
+    if request.method in ("GET", "HEAD"):
+        return redirect("/login")
+    return jsonify({"error": "Unauthorized"}), 401
+
+
+def _origin_rejected():
+    if _wants_json() or (request.path or "").startswith("/api/"):
+        return jsonify({"error": "Origin rejected"}), 403
+    return "Origin rejected\n", 403, {"Content-Type": "text/plain; charset=utf-8"}
+
+
+def _login_page(error: str | None = None, status: int = 200, retry_after: int | None = None):
+    from flask import make_response
+
+    body = make_response(render_template("login.html", error=error), status)
+    if retry_after:
+        body.headers["Retry-After"] = str(retry_after)
+    return body
+
+
+def _read_login_password() -> str:
+    if request.is_json:
+        body = request.get_json(silent=True) or {}
+        password = body.get("password") if isinstance(body, dict) else ""
+        return password if isinstance(password, str) else ""
+    return request.form.get("password") or ""
+
+
+def create_app(
+    data_dir: str | None = None,
+    config_dir: str | None = None,
+    *,
+    tls: bool = False,
+) -> Flask:
     global _minds, _settings_path
     data_dir = data_dir or DEFAULT_DATA_DIR
     os.makedirs(data_dir, exist_ok=True)
@@ -280,9 +370,122 @@ def create_app(data_dir: str | None = None) -> Flask:
     )
     _minds.load_existing()
 
+    resolved_config = resolve_config_dir(config_dir)
+    auth_file = password_file_path(resolved_config)
+
     app = Flask(__name__, template_folder=os.path.join(BASE_DIR, "templates"))
     app.config["JSON_SORT_KEYS"] = False
     app.config["MAX_CONTENT_LENGTH"] = 200 * 1024 * 1024
+    app.config["MARMOT_TLS"] = bool(tls)
+    app.config["MARMOT_CONFIG_DIR"] = resolved_config
+    app.config["MARMOT_AUTH_FILE"] = auth_file
+    app.config["MARMOT_SESSIONS"] = SessionStore()
+    app.config["MARMOT_LIMITER"] = LoginLimiter()
+
+    @app.before_request
+    def _guard_request():
+        if request.method not in SAFE_METHODS:
+            if not origin_ok(
+                request.headers.get("Origin"),
+                request.headers.get("Host"),
+                request.headers.get("Sec-Fetch-Site"),
+                _tls_enabled(app),
+            ):
+                return _origin_rejected()
+        path = request.path or ""
+        if path in ("/login", "/logout"):
+            return None
+        if _authed(app):
+            return None
+        return _unauthorized()
+
+    @app.after_request
+    def _security_headers(response):
+        return apply_security_headers(response)
+
+    @app.get("/login")
+    def login_get():
+        if _authed(app):
+            return redirect("/")
+        return _login_page()
+
+    @app.post("/login")
+    def login_post():
+        limiter: LoginLimiter = app.config["MARMOT_LIMITER"]
+        ip = client_ip(request.remote_addr)
+        allowed, retry_after = limiter.check(ip)
+        if not allowed:
+            return _login_page(
+                f"Too many attempts. Try again in {retry_after}s.",
+                status=429,
+                retry_after=retry_after,
+            )
+        password = _read_login_password()
+        try:
+            ok = verify_password(app.config["MARMOT_AUTH_FILE"], password)
+        except AuthError:
+            return _login_page("The password file cannot be read.", status=500)
+        if not ok:
+            blocked = limiter.fail(ip)
+            if blocked:
+                return _login_page(
+                    f"Too many attempts. Try again in {blocked}s.",
+                    status=429,
+                    retry_after=blocked,
+                )
+            return _login_page("Wrong password.", status=401)
+        limiter.success(ip)
+        token = app.config["MARMOT_SESSIONS"].create()
+        response = redirect("/")
+        return _set_session_cookie(response, token, _tls_enabled(app), SESSION_TTL_SEC)
+
+    @app.post("/logout")
+    def logout():
+        token = _session_token()
+        if token:
+            app.config["MARMOT_SESSIONS"].delete(token)
+        response = redirect("/login")
+        return _clear_session_cookie(response, _tls_enabled(app))
+
+    @app.post("/api/password")
+    def api_password():
+        limiter: LoginLimiter = app.config["MARMOT_LIMITER"]
+        ip = client_ip(request.remote_addr)
+        allowed, retry_after = limiter.check(ip)
+        if not allowed:
+            response = jsonify({"error": f"Too many attempts. Try again in {retry_after}s."})
+            response.status_code = 429
+            response.headers["Retry-After"] = str(retry_after)
+            return response
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify({"error": "JSON object body required"}), 400
+        current = body.get("current") if isinstance(body.get("current"), str) else ""
+        nxt = body.get("next") if isinstance(body.get("next"), str) else ""
+        if len(nxt) < 8 or len(nxt) > 1024:
+            return jsonify({"error": "New password must be 8 to 1024 characters."}), 400
+        try:
+            ok = verify_password(app.config["MARMOT_AUTH_FILE"], current)
+        except AuthError:
+            return jsonify({"error": "Password file unreadable"}), 500
+        if not ok:
+            blocked = limiter.fail(ip)
+            if blocked:
+                response = jsonify({"error": f"Too many attempts. Try again in {blocked}s."})
+                response.status_code = 429
+                response.headers["Retry-After"] = str(blocked)
+                return response
+            return jsonify({"error": "Wrong current password."}), 401
+        try:
+            write_password_file(app.config["MARMOT_AUTH_FILE"], nxt)
+        except AuthError as e:
+            return jsonify({"error": str(e)}), 400
+        limiter.success(ip)
+        sessions: SessionStore = app.config["MARMOT_SESSIONS"]
+        sessions.delete_all()
+        token = sessions.create()
+        response = jsonify({"ok": True})
+        return _set_session_cookie(response, token, _tls_enabled(app), SESSION_TTL_SEC)
 
     @app.get("/")
     def index():
@@ -728,10 +931,52 @@ class QuietRequestHandler(WSGIRequestHandler):
         super().log_request(code, size)
 
 
+def _prompt_password() -> str:
+    if not sys.stdin.isatty():
+        print("Password setup needs an interactive terminal. Run ./start.sh from a shell.")
+        sys.exit(1)
+    while True:
+        password = getpass.getpass("Password (min 8 characters): ")
+        confirm = getpass.getpass("Confirm password: ")
+        if password != confirm:
+            print("Passwords do not match.")
+            continue
+        try:
+            from auth import assert_password_policy
+            assert_password_policy(password)
+        except AuthError as e:
+            print(e)
+            continue
+        return password
+
+
+def _read_stdin_password() -> str:
+    data = sys.stdin.buffer.read()
+    if data.endswith(b"\n"):
+        data = data[:-1]
+        if data.endswith(b"\r"):
+            data = data[:-1]
+    return data.decode("utf-8")
+
+
+def _set_password(config_dir: str, password: str) -> str:
+    resolved = resolve_config_dir(config_dir)
+    ensure_private_dir(resolved)
+    path = password_file_path(resolved)
+    write_password_file(path, password)
+    return path
+
+
 def main():
     parser = argparse.ArgumentParser(description="Marmot Mind — one chat per mind")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    parser.add_argument("--host", default=os.environ.get("MARMOT_HOST", "0.0.0.0"))
     parser.add_argument("--data-dir", default=DEFAULT_DATA_DIR)
+    parser.add_argument("--config-dir", default=None, help="Password hash directory (default ~/.config/marmot-mind-2)")
+    parser.add_argument("--set-password", action="store_true", help="Set or change the server password, then exit")
+    parser.add_argument("--set-password-stdin", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--cert", default=os.environ.get("MARMOT_TLS_CERT") or None, help="TLS certificate (outside the repo)")
+    parser.add_argument("--key", default=os.environ.get("MARMOT_TLS_KEY") or None, help="TLS private key (outside the repo)")
     parser.add_argument("--create", metavar="NAME", help="Create a mind, then serve")
     parser.add_argument("--llm-url", default=None, help="Default LLM base URL (also applied to --create)")
     parser.add_argument("--llm-model", default=None, help="Default LLM model (also applied to --create)")
@@ -739,11 +984,58 @@ def main():
     parser.add_argument("--start-loop", action="store_true", help="Start the --create mind's think loop")
     args = parser.parse_args()
 
+    try:
+        config_dir = resolve_config_dir(args.config_dir)
+    except AuthError as e:
+        print(e)
+        sys.exit(2)
+
+    if args.set_password or args.set_password_stdin:
+        try:
+            password = _read_stdin_password() if args.set_password_stdin else _prompt_password()
+            path = _set_password(config_dir, password)
+        except AuthError as e:
+            print(e)
+            sys.exit(2)
+        print(f"Password saved in {path}")
+        return
+
     if args.start_loop and not args.create:
         print("--start-loop requires --create NAME")
         sys.exit(2)
 
-    app = create_app(args.data_dir)
+    auth_file = password_file_path(config_dir)
+    if not os.path.isfile(auth_file):
+        print(f"No password is set ({auth_file}). Run ./start.sh and it will ask for one.")
+        sys.exit(1)
+    try:
+        from auth import load_password_file
+        load_password_file(auth_file)
+    except AuthError as e:
+        print(e)
+        sys.exit(1)
+
+    cert = args.cert
+    key = args.key
+    if bool(cert) != bool(key):
+        print("TLS needs both a certificate and a key.")
+        sys.exit(2)
+    tls = False
+    ssl_context = None
+    if cert and key:
+        try:
+            cert = assert_outside_repo(cert, "the TLS certificate")
+            key = assert_outside_repo(key, "the TLS private key")
+        except AuthError as e:
+            print(e)
+            sys.exit(2)
+        if not os.path.isfile(cert) or not os.path.isfile(key):
+            print(f"TLS file not found: {cert} / {key}")
+            sys.exit(2)
+        tls = True
+        ssl_context = (cert, key)
+
+    app = create_app(args.data_dir, config_dir=config_dir, tls=tls)
 
     if args.llm_url or args.llm_model or args.max_context:
         data = _read_settings()
@@ -787,19 +1079,25 @@ def main():
     import logging
     logging.getLogger("werkzeug").setLevel(logging.WARNING)
 
+    scheme = "https" if tls else "http"
     print()
     print("🐹 Marmot Mind")
-    print(f"   Web UI : http://127.0.0.1:{args.port}/")
+    print(f"   Web UI : {scheme}://127.0.0.1:{args.port}/")
     print(f"   Data   : {args.data_dir}")
+    print(f"   Config : {config_dir}")
     print(f"   Sandbox: {describe_sandbox()}")
     print(f"   Minds  : {', '.join(_minds.usernames()) or '(none yet)'}")
+    if not tls and not is_loopback_host(args.host):
+        print("   WARNING: TLS is off and the server is not bound to loopback.")
+        print("   The password and session cookie cross the network in cleartext.")
     print()
     app.run(
-        host="0.0.0.0",
+        host=args.host,
         port=args.port,
         threaded=True,
         request_handler=QuietRequestHandler,
         use_reloader=False,
+        ssl_context=ssl_context,
     )
 
 

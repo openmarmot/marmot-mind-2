@@ -7,6 +7,7 @@ from unittest import mock
 import requests
 
 from app import create_app
+from auth_support import make_authed_app
 from llm_auto import (
     auto_llm_ready,
     check_provider_health,
@@ -298,9 +299,10 @@ class SettingsMigrationApiTests(unittest.TestCase):
             f.write("\n")
 
     def _client(self):
-        flask = create_app(self.tmp.name)
-        flask.config["TESTING"] = True
-        return flask.test_client()
+        _flask, client, owned = make_authed_app(self.tmp.name)
+        if owned is not None:
+            self.addCleanup(owned.cleanup)
+        return client
 
     def test_legacy_settings_migrate_to_one_provider(self):
         self._write_settings({
@@ -451,9 +453,10 @@ class ProviderEnabledTests(unittest.TestCase):
             f.write("\n")
 
     def _client(self):
-        flask = create_app(self.tmp.name)
-        flask.config["TESTING"] = True
-        return flask.test_client()
+        _flask, client, owned = make_authed_app(self.tmp.name)
+        if owned is not None:
+            self.addCleanup(owned.cleanup)
+        return client
 
     def test_omitted_enabled_defaults_true(self):
         provider = normalize_provider({

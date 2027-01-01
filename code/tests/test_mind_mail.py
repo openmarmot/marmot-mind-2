@@ -11,6 +11,7 @@ from unittest import mock
 import agent
 import app as app_module
 from app import create_app
+from auth_support import make_authed_app
 from clock import after_seconds_iso
 from mind_mail import messaging_scope, pair_allows, set_messaging_scope
 from minds import MindManager
@@ -503,9 +504,8 @@ class MindMailApiTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self._sandbox = os.environ.get("MARMOT_SANDBOX")
         os.environ["MARMOT_SANDBOX"] = "off"
-        self.flask = create_app(self.tmp.name)
-        self.flask.config["TESTING"] = True
-        self.client = self.flask.test_client()
+        self.config = tempfile.TemporaryDirectory()
+        self.flask, self.client, _ = make_authed_app(self.tmp.name, self.config.name)
 
     def tearDown(self):
         if self._sandbox is None:
@@ -513,6 +513,7 @@ class MindMailApiTests(unittest.TestCase):
         else:
             os.environ["MARMOT_SANDBOX"] = self._sandbox
         self.tmp.cleanup()
+        self.config.cleanup()
 
     def test_page_and_config_and_inbox_endpoint(self):
         page = self.client.get("/")
@@ -825,9 +826,8 @@ class MindMailScopeApiTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self._sandbox = os.environ.get("MARMOT_SANDBOX")
         os.environ["MARMOT_SANDBOX"] = "off"
-        self.flask = create_app(self.tmp.name)
-        self.flask.config["TESTING"] = True
-        self.client = self.flask.test_client()
+        self.config = tempfile.TemporaryDirectory()
+        self.flask, self.client, _ = make_authed_app(self.tmp.name, self.config.name)
 
     def tearDown(self):
         if self._sandbox is None:
@@ -835,6 +835,7 @@ class MindMailScopeApiTests(unittest.TestCase):
         else:
             os.environ["MARMOT_SANDBOX"] = self._sandbox
         self.tmp.cleanup()
+        self.config.cleanup()
 
     def test_legacy_boolean_fallback_and_invalid_scope(self):
         self.client.post("/api/minds", json={"username": "Ada"})
