@@ -300,10 +300,23 @@ class ProviderBackoffTests(unittest.TestCase):
         self._fail_tick()
         past = after_seconds_iso(-5)
         self.store.set_state("planned_wake_after", past)
+        self.store.set_state("next_wake_after", past)
         self._succeed()
-        self.assertEqual(self.store.get_state("planned_wake_after"), past)
-        self.assertEqual(self.store.get_state("next_wake_after"), past)
+        self.assertIsNone(self.store.get_state("planned_wake_after"))
+        self.assertNotEqual(_seconds_until_wake(self.store), 0.0)
+
+    def test_overdue_plan_fires_once_when_auto_wake_is_off(self):
+        self.store.set_config("auto_wake", False)
+        planned = after_seconds_iso(1800)
+        agent.set_planned_wake(self.store, planned, "check the oven")
+        self._fail_tick()
+        past = after_seconds_iso(-5)
+        self.store.set_state("planned_wake_after", past)
+        self.store.set_state("next_wake_after", past)
         self.assertEqual(_seconds_until_wake(self.store), 0.0)
+        self._succeed()
+        self.assertIsNone(self.store.get_state("planned_wake_after"))
+        self.assertIsNone(_seconds_until_wake(self.store))
 
     def test_backoff_still_schedules_when_auto_wake_is_off(self):
         self.store.set_config("auto_wake", False)

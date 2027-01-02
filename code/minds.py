@@ -12,8 +12,10 @@ import time
 
 from agent import (
     apply_auto_wake_setting,
+    clear_consumed_wake_slots,
     clear_harness_retry_wake,
     log,
+    note_due_wake_slots,
     reset_failure_backoff,
     reset_log_name,
     run_think_loop,
@@ -93,10 +95,15 @@ def _seconds_until_wake(store: MindStore) -> float | None:
     None means wait until a human or mind message: automatic wake is off and
     there is no valid future scheduled wake.
     """
-    from agent import adopt_legacy_wake
+    from agent import adopt_legacy_wake, sync_effective_wake
     raw = store.get_state("next_wake_after")
     raw_delta = seconds_until(raw) if raw else None
-    if raw_delta is not None and raw_delta <= 0 and auto_wake_enabled(store):
+    slotted = (
+        store.get_state("planned_wake_after")
+        or store.get_state("retry_wake_after")
+        or store.get_state("auto_wake_after")
+    )
+    if raw_delta is not None and raw_delta <= 0 and not slotted:
         return 0.0
     adopt_legacy_wake(store)
     sync_effective_wake(store)
@@ -104,6 +111,9 @@ def _seconds_until_wake(store: MindStore) -> float | None:
     delta = seconds_until(nw) if nw else None
     if delta is not None and delta > 0:
         return min(float(_MAX_SLEEP_SECONDS), delta)
+    if delta is not None and delta <= 0:
+        # A slot that is due and still stored has not been consumed yet.
+        return 0.0
     if not auto_wake_enabled(store):
         return None
     if not nw or delta is None:
@@ -394,6 +404,7 @@ class MindRuntime:
             expire_terminal_output(self.store.workspace_dir)
         except Exception:
             pass
+        note_due_wake_slots(self.store)
         with self.tick_lock:
             if reason:
                 self.store.set_state("wake_reason", reason)
@@ -406,10 +417,12 @@ class MindRuntime:
         with self.state_lock:
             (wake_event or self.loop_wake).clear()
         failed = "llm_failed" in (status or "")
+        clear_consumed_wake_slots(self.store)
         if not failed:
             self.suppress_until_id = 0
             reset_failure_backoff(self.store)
             clear_harness_retry_wake(self.store)
+            self._finish_success_wake()
         unseen = self._unseen_human()
         unread_mail = self.store.unread_mind_message_count() > 0
         if unseen and not failed:
@@ -424,6 +437,38 @@ class MindRuntime:
             return status, False
         self.suppress_until_id = 0
         return status, False
+
+    def _finish_success_wake(self) -> None:
+        """After a successful tick, replace a consumed wake with the normal next wake."""
+        from agent import (
+            adopt_legacy_wake,
+            clear_auto_wake_slot,
+            set_auto_wake_slot,
+            sync_effective_wake,
+        )
+        adopt_legacy_wake(self.store)
+        planned = self.store.get_state("planned_wake_after")
+        if planned and seconds_until(planned) is not None:
+            clear_auto_wake_slot(self.store)
+            sync_effective_wake(self.store)
+            return
+        retry = self.store.get_state("retry_wake_after")
+        if retry and (seconds_until(retry) or 0) > 0:
+            sync_effective_wake(self.store)
+            return
+        auto_at = self.store.get_state("auto_wake_after")
+        if auto_at and (seconds_until(auto_at) or 0) > 0:
+            sync_effective_wake(self.store)
+            return
+        if not auto_wake_enabled(self.store):
+            clear_auto_wake_slot(self.store)
+            sync_effective_wake(self.store)
+            return
+        set_auto_wake_slot(
+            self.store,
+            300,
+            "fallback 300s (model did not call plan_next_wake)",
+        )
 
     def _unread_mail_sender(self) -> str:
         unread = self.store.unread_incoming_mind_messages(1)

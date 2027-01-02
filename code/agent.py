@@ -344,10 +344,13 @@ def _parse_wake(value):
 
 
 def adopt_legacy_wake(store) -> None:
-    """Treat a lone next_wake_after as an explicit plan.
+    """Treat a lone next_wake_after as a wake slot.
 
-    Older rows only stored the effective wake. A harness retry is kept in
-    retry_wake_after, so a mind reason is never classified by its text.
+    Older rows only stored the effective wake. A still-future legacy wake
+    whose reason is a known harness fallback is adopted into the matching
+    retry or automatic slot once. Any other future legacy wake is an
+    explicit plan. A plan already stored in planned_wake_after is not
+    reclassified by its reason text.
     """
     nw = store.get_state("next_wake_after")
     known = {
@@ -372,23 +375,70 @@ def adopt_legacy_wake(store) -> None:
     # Only a still-future wake is an explicit plan.
     if delta is None or delta <= 0:
         return
-    reason = store.get_state("next_wake_reason") or ""
-    if str(reason).startswith("fallback 300s (model did not call plan_next_wake)"):
+    reason = str(store.get_state("next_wake_reason") or "")
+    # Legacy rows have no slot fields. Known harness reasons are adopted
+    # into the matching slot once. A plan stored by plan_next_wake already
+    # has planned_wake_after and is not reclassified by its reason text.
+    if reason.startswith("fallback 300s (model did not call plan_next_wake)"):
         store.set_state("auto_wake_after", nw)
         store.set_state("auto_wake_reason", reason)
+        return
+    if (
+        reason.startswith("fallback 300s (LLM call failed)")
+        or reason in HARNESS_RETRY_REASONS
+    ):
+        store.set_state("retry_wake_after", nw)
+        store.set_state("retry_wake_reason", reason)
         return
     store.set_state("planned_wake_after", nw)
     store.set_state("planned_wake_reason", reason)
 
 
+_WAKE_SLOTS = (
+    ("planned_wake_after", "planned_wake_reason"),
+    ("retry_wake_after", "retry_wake_reason"),
+    ("auto_wake_after", "auto_wake_reason"),
+)
+
+
+def note_due_wake_slots(store) -> None:
+    """Remember which wake slots are already due at the start of this tick."""
+    adopt_legacy_wake(store)
+    due = {}
+    for after_key, _reason_key in _WAKE_SLOTS:
+        when = store.get_state(after_key)
+        delta = _parse_wake(when) if when else None
+        if delta is not None and delta <= 0:
+            due[after_key] = when
+    store.set_state("consumed_wake_slots", due)
+
+
+def clear_consumed_wake_slots(store) -> None:
+    """Drop slots that were already due when this tick started.
+
+    A slot rewritten during the tick has a new timestamp and stays. A plan
+    that becomes due during the tick was not due at the start, so it stays
+    for one follow-up tick.
+    """
+    due = store.get_state("consumed_wake_slots") or {}
+    if not isinstance(due, dict):
+        due = {}
+    for after_key, reason_key in _WAKE_SLOTS:
+        stamped = due.get(after_key)
+        if stamped and store.get_state(after_key) == stamped:
+            store.set_state(after_key, None)
+            store.set_state(reason_key, None)
+    store.set_state("consumed_wake_slots", None)
+    sync_effective_wake(store)
+
+
 def sync_effective_wake(store) -> None:
-    """Write next_wake_after as the earliest plan, retry, or automatic wake."""
+    """Write next_wake_after as the earliest plan, retry, or automatic wake.
+
+    An overdue slot is eligible only while it is still waiting to fire.
+    """
     choices = []
-    for after_key, reason_key in (
-        ("planned_wake_after", "planned_wake_reason"),
-        ("retry_wake_after", "retry_wake_reason"),
-        ("auto_wake_after", "auto_wake_reason"),
-    ):
+    for after_key, reason_key in _WAKE_SLOTS:
         when = store.get_state(after_key)
         delta = _parse_wake(when) if when else None
         if delta is None:
@@ -528,16 +578,32 @@ def _ensure_wake_plan(store, planned: bool, llm_ok: bool) -> None:
                 store.get_state("next_wake_after"),
                 store.get_state("next_wake_reason") or "",
             )
-        clear_retry_wake(store)
         clear_auto_wake_slot(store)
+        if llm_ok:
+            clear_retry_wake(store)
+        else:
+            # The plan stays. A failed tick still stores a retry beside it.
+            if not auto_wake_enabled(store):
+                schedule_failure_backoff(store, "retry after failed call")
+            else:
+                set_retry_wake(
+                    store,
+                    _FALLBACK_WAKE_SECONDS,
+                    f"fallback {_FALLBACK_WAKE_SECONDS}s (LLM call failed)",
+                )
         sync_effective_wake(store)
         return
     if llm_ok:
         clear_retry_wake(store)
         reset_failure_backoff(store)
         planned_delta = _planned_delta(store)
-        if planned_delta is not None:
-            # Keep a future plan, and fire one that became due during the tick.
+        if planned_delta is not None and planned_delta > 0:
+            clear_auto_wake_slot(store)
+            sync_effective_wake(store)
+            log("🧠 no plan_next_wake — keeping the wake already scheduled")
+            return
+        if planned_delta is not None and planned_delta <= 0 and not _slot_consumed(store, "planned_wake_after"):
+            # Became due during this tick. Leave it for one follow-up tick.
             clear_auto_wake_slot(store)
             sync_effective_wake(store)
             log("🧠 no plan_next_wake — keeping the wake already scheduled")
@@ -556,12 +622,28 @@ def _ensure_wake_plan(store, planned: bool, llm_ok: bool) -> None:
         log(f"🧠 no plan_next_wake — defaulting to {_FALLBACK_WAKE_SECONDS}s (model did not call plan_next_wake)")
         return
     # Failed call: keep any explicit plan and schedule the retry beside it.
+    _schedule_failed_call_retry(store)
+
+
+def _slot_consumed(store, after_key: str) -> bool:
+    due = store.get_state("consumed_wake_slots") or {}
+    if not isinstance(due, dict):
+        return False
+    stamped = due.get(after_key)
+    return bool(stamped) and store.get_state(after_key) == stamped
+
+
+def _schedule_failed_call_retry(store) -> None:
     if not auto_wake_enabled(store):
         delay = schedule_failure_backoff(store, "retry after failed call")
         log(f"🧠 no plan_next_wake — retrying failed call in {int(delay)}s")
         return
     planned_delta = _planned_delta(store)
-    if planned_delta is not None and planned_delta > 0 and not store.get_state("retry_wake_after"):
+    if (
+        planned_delta is not None
+        and planned_delta > 0
+        and not store.get_state("retry_wake_after")
+    ):
         sync_effective_wake(store)
         log("🧠 no plan_next_wake — keeping the wake already scheduled")
         return

@@ -429,3 +429,85 @@ class AutoWakeToggleTests(unittest.TestCase):
             self.assertEqual(toggled.status_code, 200)
             time.sleep(0.3)
             self.assertEqual(len(self.ticks), mid)
+
+
+class AutoWakeRealTickToggleTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        previous = os.environ.get("MARMOT_SANDBOX")
+        os.environ["MARMOT_SANDBOX"] = "off"
+        self.addCleanup(
+            lambda: os.environ.__setitem__("MARMOT_SANDBOX", previous)
+            if previous is not None
+            else os.environ.pop("MARMOT_SANDBOX", None)
+        )
+        self.config = tempfile.TemporaryDirectory()
+        self.addCleanup(self.config.cleanup)
+        self.flask, self.client, _owned = make_authed_app(self.tmp.name, self.config.name)
+        settle = _skip_startup_settle()
+        settle.start()
+        self.addCleanup(settle.stop)
+        post = mock.patch("agent.requests.post", return_value=_ok_reply())
+        post.start()
+        self.addCleanup(post.stop)
+
+    def _start_real(self):
+        created = self.client.post("/api/minds", json={"username": "Ada"})
+        self.assertEqual(created.status_code, 201, created.get_data(as_text=True))
+        configured = self.client.post(
+            "/api/minds/Ada/config",
+            json={
+                "llm_mode": "manual",
+                "llm_base_url": "http://127.0.0.1:8000/v1",
+                "llm_model": "test-model",
+                "auto_wake": True,
+            },
+        )
+        self.assertEqual(configured.status_code, 200, configured.get_data(as_text=True))
+        store = MindStore(os.path.join(self.tmp.name, "minds"), "Ada")
+        store.set_state("last_seen_message_id", 0)
+        started = self.client.post("/api/minds/Ada/start")
+        self.assertEqual(started.status_code, 200, started.get_data(as_text=True))
+        self.addCleanup(lambda: self.client.post("/api/minds/Ada/stop"))
+        deadline = time.time() + 3
+        while time.time() < deadline and not store.get_state("auto_wake_after"):
+            time.sleep(0.05)
+        self.assertTrue(store.get_state("auto_wake_after"))
+        time.sleep(0.2)
+        return store
+
+    def test_turning_auto_wake_off_removes_the_wake_a_real_tick_created(self):
+        store = self._start_real()
+        self.assertIn(
+            "model did not call plan_next_wake",
+            store.get_state("auto_wake_reason") or "",
+        )
+        off = self.client.post("/api/minds/Ada/config", json={"auto_wake": False})
+        self.assertEqual(off.status_code, 200)
+        time.sleep(0.3)
+        self.assertIsNone(store.get_state("auto_wake_after"))
+        self.assertIsNone(store.get_state("next_wake_after"))
+        self.assertIsNone(_seconds_until_wake(store))
+
+    def test_sleeping_loop_wait_changes_after_auto_wake_toggle(self):
+        store = self._start_real()
+        waits = []
+        orig_wait = threading.Event.wait
+
+        def record_wait(ev, timeout=None):
+            waits.append(timeout)
+            return orig_wait(ev, timeout=timeout)
+
+        with mock.patch.object(threading.Event, "wait", record_wait):
+            off = self.client.post("/api/minds/Ada/config", json={"auto_wake": False})
+            self.assertEqual(off.status_code, 200)
+            deadline = time.time() + 2
+            while time.time() < deadline and None not in waits:
+                time.sleep(0.05)
+        self.assertIn(None, waits)
+        self.assertIsNone(store.get_state("auto_wake_after"))
+        self.assertIsNone(_seconds_until_wake(store))
+        loops = store.get_state("loops") or 0
+        time.sleep(0.3)
+        self.assertEqual(store.get_state("loops") or 0, loops)
