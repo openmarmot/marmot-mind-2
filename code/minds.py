@@ -11,6 +11,7 @@ import threading
 import time
 
 from agent import (
+    apply_auto_wake_setting,
     clear_harness_retry_wake,
     log,
     reset_failure_backoff,
@@ -18,6 +19,8 @@ from agent import (
     run_think_loop,
     schedule_failure_backoff,
     set_log_name,
+    set_retry_wake,
+    sync_effective_wake,
 )
 from clock import seconds_until, utcnow_iso
 from groups import group_id_for
@@ -90,6 +93,13 @@ def _seconds_until_wake(store: MindStore) -> float | None:
     None means wait until a human or mind message: automatic wake is off and
     there is no valid future scheduled wake.
     """
+    from agent import adopt_legacy_wake
+    raw = store.get_state("next_wake_after")
+    raw_delta = seconds_until(raw) if raw else None
+    if raw_delta is not None and raw_delta <= 0 and auto_wake_enabled(store):
+        return 0.0
+    adopt_legacy_wake(store)
+    sync_effective_wake(store)
     nw = store.get_state("next_wake_after")
     delta = seconds_until(nw) if nw else None
     if delta is not None and delta > 0:
@@ -110,22 +120,31 @@ def _schedule_provider_backoff(store: MindStore) -> float:
 
 
 def _failed_tick_retry_seconds(store: MindStore) -> float:
-    """How long to wait before retrying an unread human message after a failed tick."""
+    """How long to wait before retrying an unread human message after a failed tick.
+
+    The stored next wake is updated to that same delay, while an explicit plan
+    stays in planned_wake_after.
+    """
     status = store.get_state("last_loop_status") or ""
-    reason = (store.get_state("next_wake_reason") or "").strip()
-    use_backoff = (
-        "no healthy auto provider" in status
-        or reason in ("waiting for a healthy Auto provider", "retry after failed call")
-        or (not auto_wake_enabled(store) and "llm_failed" in status)
-    )
-    if not use_backoff:
-        return 30.0
-    prev = store.get_state("provider_backoff_seconds")
-    try:
-        delay = float(prev) if prev is not None else 30.0
-    except (TypeError, ValueError):
+    provider_down = "no healthy auto provider" in status
+    if provider_down or not auto_wake_enabled(store):
+        prev = store.get_state("provider_backoff_seconds")
+        try:
+            delay = float(prev) if prev is not None else 30.0
+        except (TypeError, ValueError):
+            delay = 30.0
+        delay = max(30.0, delay)
+        if not store.get_state("retry_wake_after"):
+            reason = "waiting for a healthy Auto provider" if provider_down else "retry after failed call"
+            set_retry_wake(store, delay, reason)
+    else:
         delay = 30.0
-    return max(30.0, delay)
+        set_retry_wake(store, delay, "retry after failed tick")
+    sync_effective_wake(store)
+    effective = seconds_until(store.get_state("next_wake_after"))
+    if effective is not None and 0 < effective < delay:
+        return float(effective)
+    return delay
 
 
 def _provision_container(store: MindStore) -> None:
@@ -164,7 +183,9 @@ class MindRuntime:
         self.system_prompt = system_prompt
         self.settings_getter = settings_getter
         self.loop_stop = threading.Event()
-        self.loop_wake = threading.Event()
+        self.loop_refresh = threading.Event()
+        self.loop_gate = threading.Event()
+        self.loop_wake = self._bind_wake_event(threading.Event())
         self.tick_lock = threading.Lock()
         self.loop_lock = threading.Lock()
         self.state_lock = threading.Lock()
@@ -175,6 +196,18 @@ class MindRuntime:
         self.manager = None
         self._session_mark = time.monotonic()
         self._uptime_mark = time.monotonic()
+
+    def _bind_wake_event(self, event: threading.Event) -> threading.Event:
+        """Wake the sleep gate whenever the message wake event is set."""
+        gate = self.loop_gate
+        original = event.set
+
+        def set_and_gate():
+            original()
+            gate.set()
+
+        event.set = set_and_gate
+        return event
 
     @property
     def username(self) -> str:
@@ -425,25 +458,48 @@ class MindRuntime:
         arrived during the startup settle still interrupts this sleep.
         A None sleep waits until a human or mind message, with no timer.
         """
-        if sleep_secs is None:
-            log("🧠 sleeping until a message (a new message wakes immediately)")
-            woke = wake_event.wait()
-        else:
-            log(f"🧠 sleeping ~{int(sleep_secs)}s (a new message wakes immediately)")
-            woke = wake_event.wait(timeout=sleep_secs)
-        wake_event.clear()
-        if stop_event.is_set():
-            return False
-        if woke:
-            reason = (self.store.get_state("wake_reason") or "").strip()
-            if reason:
-                log(f"🧠 woken early by {reason}")
+        while True:
+            sleep_secs = _seconds_until_wake(self.store)
+            if sleep_secs is None:
+                log("🧠 sleeping until a message (a new message wakes immediately)")
             else:
-                log("🧠 woken early")
-                self.store.set_state("wake_reason", "interrupted")
-        else:
-            self.store.set_state("wake_reason", self._scheduled_wake_reason())
-        return True
+                log(f"🧠 sleeping ~{int(sleep_secs)}s (a new message wakes immediately)")
+            self.loop_gate.clear()
+            if wake_event.is_set():
+                woke = True
+            elif self.loop_refresh.is_set():
+                woke = False
+            elif sleep_secs is None:
+                self.loop_gate.wait()
+                woke = wake_event.is_set()
+            else:
+                self.loop_gate.wait(timeout=sleep_secs)
+                woke = wake_event.is_set()
+            if stop_event.is_set():
+                wake_event.clear()
+                return False
+            if self.loop_refresh.is_set() and not wake_event.is_set():
+                self.loop_refresh.clear()
+                self.loop_gate.clear()
+                sleep_secs = _seconds_until_wake(self.store)
+                continue
+            wake_event.clear()
+            if woke:
+                reason = (self.store.get_state("wake_reason") or "").strip()
+                if reason:
+                    log(f"🧠 woken early by {reason}")
+                else:
+                    log("🧠 woken early")
+                    self.store.set_state("wake_reason", "interrupted")
+            else:
+                self.store.set_state("wake_reason", self._scheduled_wake_reason())
+            return True
+
+    def note_auto_wake_changed(self) -> None:
+        """Recompute sleep after an automatic-wake change. Does not tick."""
+        if self.loop_running and not self.thinking:
+            self.loop_refresh.set()
+            self.loop_gate.set()
 
     def _prepare_startup_wake(
         self,
@@ -465,6 +521,14 @@ class MindRuntime:
             sender = self._unread_mail_sender()
             self.store.set_state("wake_reason", f"message from mind {sender}")
             return True
+        from agent import adopt_legacy_wake
+        raw = self.store.get_state("next_wake_after")
+        raw_delta = seconds_until(raw) if raw else None
+        if raw_delta is not None and raw_delta <= 0 and not self.store.get_state("retry_wake_after"):
+            self.store.set_state("wake_reason", self._scheduled_wake_reason())
+            return True
+        adopt_legacy_wake(self.store)
+        sync_effective_wake(self.store)
         nw = self.store.get_state("next_wake_after")
         delta = seconds_until(nw) if nw else None
         if delta is not None:
@@ -512,12 +576,6 @@ class MindRuntime:
                 if self.suppress_until_id > last_seen_now and not stop_event.is_set():
                     delay = _failed_tick_retry_seconds(self.store)
                     log(f"🧠 unread message after a failed tick — retrying in {int(delay)}s")
-                    reason = (self.store.get_state("next_wake_reason") or "").strip()
-                    if reason not in (
-                        "waiting for a healthy Auto provider",
-                        "retry after failed call",
-                    ):
-                        self.store.set_state("next_wake_reason", "retry after failed tick")
                     wake_event.wait(timeout=delay)
                     wake_event.clear()
                     self.suppress_until_id = 0
@@ -553,7 +611,9 @@ class MindRuntime:
                 self._session_mark = now
                 self._uptime_mark = now
                 self.loop_stop = stop_event
-                self.loop_wake = wake_event
+                self.loop_gate = threading.Event()
+                self.loop_refresh = threading.Event()
+                self.loop_wake = self._bind_wake_event(wake_event)
                 self.loop_running = True
                 self.suppress_until_id = 0
             self.store.set_state("running_since", utcnow_iso())

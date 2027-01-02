@@ -155,7 +155,7 @@ class ProviderBackoffTests(unittest.TestCase):
         self.store.set_state("next_wake_after", planned)
         self.store.set_state("next_wake_reason", "check the oven")
         self._fail_tick()
-        self.assertEqual(self.store.get_state("saved_next_wake_after"), planned)
+        self.assertEqual(self.store.get_state("planned_wake_after"), planned)
 
         def fake_post(*args, **kwargs):
             resp = mock.MagicMock()
@@ -200,7 +200,9 @@ class ProviderBackoffTests(unittest.TestCase):
         self.assertGreater(delay, 20)
         activity = " ".join(row["detail"] for row in self.store.recent_activity(3))
         self.assertIn("Retrying at", activity)
-        self.assertEqual(_failed_tick_retry_seconds(self.store), 30.0)
+        retry_delay = _failed_tick_retry_seconds(self.store)
+        self.assertGreater(retry_delay, 28)
+        self.assertLessEqual(retry_delay, 31)
 
         self.rt.loop_stop.clear()
         waits.clear()
@@ -213,6 +215,95 @@ class ProviderBackoffTests(unittest.TestCase):
         self.assertGreaterEqual(retry_waits[0], 58)
         self.assertLessEqual(retry_waits[0], 61)
         self.assertEqual(self.store.get_state("provider_backoff_seconds"), 60.0)
+
+    def test_failed_human_retry_keeps_plan_and_stores_the_retry_time(self):
+        planned = after_seconds_iso(1800)
+        agent.set_planned_wake(self.store, planned, "check the oven")
+        self.store.add_message("human", "are you there?")
+        with mock.patch("llm_auto.requests.get", return_value=_healthy()):
+            with mock.patch("agent.requests.post", side_effect=RuntimeError("down")):
+                status, again = self.rt.run_tick()
+        self.assertIn("llm_failed", status)
+        self.assertFalse(again)
+        delay = _failed_tick_retry_seconds(self.store)
+        self.assertGreater(delay, 28)
+        self.assertLessEqual(delay, 31)
+        stored = seconds_until(self.store.get_state("next_wake_after"))
+        self.assertGreater(stored, 28)
+        self.assertLessEqual(stored, 31)
+        self.assertEqual(self.store.get_state("planned_wake_after"), planned)
+
+        def fake_post(*args, **kwargs):
+            resp = mock.MagicMock()
+            resp.status_code = 200
+            resp.json.return_value = {
+                "choices": [{"message": {"role": "assistant", "content": ""}}]
+            }
+            resp.text = ""
+            return resp
+
+        with mock.patch("llm_auto.requests.get", return_value=_healthy()):
+            with mock.patch("agent.requests.post", side_effect=fake_post):
+                self.rt.run_tick()
+        self.assertEqual(self.store.get_state("next_wake_after"), planned)
+        self.assertEqual(self.store.get_state("planned_wake_reason"), "check the oven")
+
+    def test_failed_human_retry_restores_plan_when_auto_wake_is_off(self):
+        self.store.set_config("auto_wake", False)
+        planned = after_seconds_iso(1800)
+        agent.set_planned_wake(self.store, planned, "retry after failed call")
+        self.store.add_message("human", "are you there?")
+        with mock.patch("llm_auto.requests.get", return_value=_healthy()):
+            with mock.patch("agent.requests.post", side_effect=RuntimeError("down")):
+                status, again = self.rt.run_tick()
+        self.assertIn("llm_failed", status)
+        delay = _failed_tick_retry_seconds(self.store)
+        self.assertGreater(delay, 28)
+        self.assertLessEqual(delay, 31)
+        stored = seconds_until(self.store.get_state("next_wake_after"))
+        self.assertGreater(stored, 28)
+        self.assertLessEqual(stored, 31)
+        self.assertEqual(self.store.get_state("planned_wake_after"), planned)
+
+        def fake_post(*args, **kwargs):
+            resp = mock.MagicMock()
+            resp.status_code = 200
+            resp.json.return_value = {
+                "choices": [{"message": {"role": "assistant", "content": ""}}]
+            }
+            resp.text = ""
+            return resp
+
+        with mock.patch("llm_auto.requests.get", return_value=_healthy()):
+            with mock.patch("agent.requests.post", side_effect=fake_post):
+                self.rt.run_tick()
+        self.assertEqual(self.store.get_state("next_wake_after"), planned)
+
+    def test_mind_mail_failure_schedules_backoff_and_keeps_plan(self):
+        self.store.set_config("auto_wake", False)
+        planned = after_seconds_iso(1800)
+        agent.set_planned_wake(self.store, planned, "check the oven")
+        with mock.patch("llm_auto.requests.get", return_value=_healthy()):
+            with mock.patch("agent.requests.post", side_effect=RuntimeError("down")):
+                status, again = self.rt.run_tick()
+        self.assertIn("llm_failed", status)
+        self.assertFalse(again)
+        stored = seconds_until(self.store.get_state("next_wake_after"))
+        self.assertGreater(stored, 28)
+        self.assertLessEqual(stored, 31)
+        self.assertEqual(self.store.get_state("planned_wake_after"), planned)
+        self.assertEqual(self.store.get_state("retry_wake_reason"), "retry after failed call")
+
+    def test_overdue_plan_fires_after_recovery(self):
+        planned = after_seconds_iso(1800)
+        agent.set_planned_wake(self.store, planned, "waiting for a healthy Auto provider")
+        self._fail_tick()
+        past = after_seconds_iso(-5)
+        self.store.set_state("planned_wake_after", past)
+        self._succeed()
+        self.assertEqual(self.store.get_state("planned_wake_after"), past)
+        self.assertEqual(self.store.get_state("next_wake_after"), past)
+        self.assertEqual(_seconds_until_wake(self.store), 0.0)
 
     def test_backoff_still_schedules_when_auto_wake_is_off(self):
         self.store.set_config("auto_wake", False)

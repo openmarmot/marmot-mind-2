@@ -53,6 +53,7 @@ from llm_auto import (
     public_auto_settings,
 )
 from mind_mail import parse_messaging_scope, set_messaging_scope
+from agent import apply_auto_wake_setting
 from minds import MindManager, valid_username
 from sandbox import describe_sandbox, mind_container_status
 from security import SAFE_METHODS, apply_security_headers, is_loopback_host, origin_ok
@@ -693,10 +694,8 @@ def create_app(
                 flag = body.get("auto_wake")
                 if not isinstance(flag, bool):
                     raise ValueError("auto_wake must be true or false")
-                previous = rt.store.get_config("auto_wake")
-                rt.store.set_config("auto_wake", flag)
-                if previous != flag and rt.loop_running and not rt.thinking:
-                    rt.loop_wake.set()
+                if apply_auto_wake_setting(rt.store, flag):
+                    rt.note_auto_wake_changed()
         except ValueError as e:
             return jsonify({"error": str(e)}), 400
         return jsonify({"ok": True, "mind": _mind_with_group(rt)})

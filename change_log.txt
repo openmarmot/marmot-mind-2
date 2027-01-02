@@ -1,7 +1,7 @@
 -----------------------
 january 2 2027
 - when every auto provider is unhealthy the mind waits 30s, then doubles that wait on each consecutive miss, capped at 10 minutes. a successful tick resets the wait and drops that retry wake. a human message still wakes it promptly, and an unread message retries on the same backoff while providers stay down. activity and the next wake say it is waiting for a provider and when it will retry
-- each mind has an automatic wake setting, on by default. when it is off and no wake is scheduled, the mind sleeps until a human or mind message. a wake the mind scheduled still fires. if the model keeps failing, the mind retries with the same 30s doubling backoff, capped at 10 minutes. the prompt does not mention the setting
+- each mind has an automatic wake setting, on by default. when it is off and no wake is scheduled, the mind sleeps until a human or mind message. a wake the mind scheduled still fires. changing the setting recomputes the sleep and does not tick by itself. if the model keeps failing, the mind retries with the same 30s doubling backoff, capped at 10 minutes, and an explicit plan is kept beside that retry. the prompt does not mention the setting
 - a malformed http request no longer crashes the request logger. the server still returns the parse error
 - large terminal output is saved in workspace/terminal-output/. files there older than 7 days are deleted. cleanup touches only that folder and does not follow a symlink out of the workspace
 -----------------------

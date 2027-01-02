@@ -305,3 +305,126 @@ class AutoWakeApiTests(unittest.TestCase):
         self.assertEqual(bad.status_code, 400)
         on = self.client.post("/api/minds/Ada/config", json={"auto_wake": True})
         self.assertTrue(on.get_json()["mind"]["config"]["auto_wake"])
+
+
+class AutoWakeToggleTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        previous = os.environ.get("MARMOT_SANDBOX")
+        os.environ["MARMOT_SANDBOX"] = "off"
+        self.addCleanup(
+            lambda: os.environ.__setitem__("MARMOT_SANDBOX", previous)
+            if previous is not None
+            else os.environ.pop("MARMOT_SANDBOX", None)
+        )
+        self.config = tempfile.TemporaryDirectory()
+        self.addCleanup(self.config.cleanup)
+        self.flask, self.client, _owned = make_authed_app(self.tmp.name, self.config.name)
+        self.ticks = []
+
+        def fake_think(store, *args, **kwargs):
+            self.ticks.append(store.get_state("wake_reason"))
+            store.set_state("last_seen_message_id", store.latest_message_id())
+            return "turns=1 reply=no"
+
+        think = mock.patch("minds.run_think_loop", side_effect=fake_think)
+        think.start()
+        self.addCleanup(think.stop)
+        settle = _skip_startup_settle()
+        settle.start()
+        self.addCleanup(settle.stop)
+
+    def _start_idle(self, auto_wake=None):
+        created = self.client.post("/api/minds", json={"username": "Ada"})
+        self.assertEqual(created.status_code, 201, created.get_data(as_text=True))
+        store = MindStore(os.path.join(self.tmp.name, "minds"), "Ada")
+        configured = self.client.post(
+            "/api/minds/Ada/config",
+            json={
+                "llm_mode": "manual",
+                "llm_base_url": "http://127.0.0.1:8000/v1",
+                "llm_model": "test-model",
+            },
+        )
+        self.assertEqual(configured.status_code, 200, configured.get_data(as_text=True))
+        store.set_config("auto_wake", auto_wake)
+        store.set_state("last_seen_message_id", 0)
+        started = self.client.post("/api/minds/Ada/start")
+        self.assertEqual(started.status_code, 200, started.get_data(as_text=True))
+        self.addCleanup(lambda: self.client.post("/api/minds/Ada/stop"))
+        rt = type("RuntimeView", (), {"store": store})()
+        deadline = time.time() + 3
+        while time.time() < deadline and not self.ticks:
+            time.sleep(0.05)
+        self.assertTrue(self.ticks)
+        time.sleep(0.2)
+        return rt
+
+    def test_toggle_recomputes_sleep_without_ticking(self):
+        rt = self._start_idle(auto_wake=True)
+        before = len(self.ticks)
+        off = self.client.post("/api/minds/Ada/config", json={"auto_wake": False})
+        self.assertEqual(off.status_code, 200)
+        time.sleep(0.3)
+        self.assertEqual(len(self.ticks), before)
+        self.assertIsNone(rt.store.get_state("next_wake_after"))
+        self.assertIsNone(_seconds_until_wake(rt.store))
+
+        on = self.client.post("/api/minds/Ada/config", json={"auto_wake": True})
+        self.assertEqual(on.status_code, 200)
+        time.sleep(0.3)
+        self.assertEqual(len(self.ticks), before)
+        delay = seconds_until(rt.store.get_state("next_wake_after"))
+        self.assertIsNotNone(delay)
+        self.assertGreater(delay, 280)
+        self.assertLessEqual(delay, 301)
+
+    def test_saving_auto_wake_on_when_missing_does_not_tick(self):
+        rt = self._start_idle(auto_wake=None)
+        self.assertIsNone(rt.store.get_config("auto_wake"))
+        before = len(self.ticks)
+        saved = self.client.post(
+            "/api/minds/Ada/config",
+            json={"auto_wake": True, "mind_messaging_scope": "all"},
+        )
+        self.assertEqual(saved.status_code, 200)
+        time.sleep(0.3)
+        self.assertEqual(len(self.ticks), before)
+
+    def test_toggle_keeps_an_explicit_plan(self):
+        rt = self._start_idle(auto_wake=True)
+        planned = after_seconds_iso(1800)
+        agent.set_planned_wake(rt.store, planned, "check the oven")
+        before = len(self.ticks)
+        self.client.post("/api/minds/Ada/config", json={"auto_wake": False})
+        time.sleep(0.3)
+        self.assertEqual(len(self.ticks), before)
+        self.assertEqual(rt.store.get_state("next_wake_after"), planned)
+        self.assertEqual(rt.store.get_state("planned_wake_after"), planned)
+
+    def test_toggle_during_failed_retry_does_not_tick(self):
+        rt = self._start_idle(auto_wake=True)
+        rt.store.add_message("human", "still there?")
+        before = len(self.ticks)
+
+        def fail_think(store, *args, **kwargs):
+            self.ticks.append(store.get_state("wake_reason"))
+            return "turns=1 reply=no llm_failed"
+
+        with mock.patch("minds.run_think_loop", side_effect=fail_think):
+            # Wake the sleeping mind with the unread message, then toggle
+            # while the failed-message retry is waiting.
+            self.client.post("/api/minds/Ada/config", json={"auto_wake": True})
+            # The idle mind is asleep; a human message is what starts the tick.
+            posted = self.client.post("/api/minds/Ada/messages", json={"text": "still there?"})
+            self.assertIn(posted.status_code, (200, 201))
+            deadline = time.time() + 3
+            while time.time() < deadline and len(self.ticks) <= before:
+                time.sleep(0.05)
+            self.assertGreater(len(self.ticks), before)
+            mid = len(self.ticks)
+            toggled = self.client.post("/api/minds/Ada/config", json={"auto_wake": False})
+            self.assertEqual(toggled.status_code, 200)
+            time.sleep(0.3)
+            self.assertEqual(len(self.ticks), mid)

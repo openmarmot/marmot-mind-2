@@ -280,8 +280,7 @@ def _apply_side_effects(store, name: str, args: dict):
         if not resolved:
             return
         reason = _str_arg(args, "reason")[:120]
-        store.set_state("next_wake_after", resolved["next_wake_after"])
-        store.set_state("next_wake_reason", reason)
+        set_planned_wake(store, resolved["next_wake_after"], reason)
         secs = resolved["delay_seconds"]
         at = resolved["at"]
         extra = f" ({reason})" if reason else ""
@@ -335,9 +334,117 @@ def _future_wake_line(store) -> str:
     return line
 
 
+def _parse_wake(value):
+    if not value:
+        return None
+    delta = seconds_until(value)
+    if delta is None:
+        return None
+    return float(delta)
+
+
+def adopt_legacy_wake(store) -> None:
+    """Treat a lone next_wake_after as an explicit plan.
+
+    Older rows only stored the effective wake. A harness retry is kept in
+    retry_wake_after, so a mind reason is never classified by its text.
+    """
+    nw = store.get_state("next_wake_after")
+    known = {
+        store.get_state("planned_wake_after"),
+        store.get_state("retry_wake_after"),
+        store.get_state("auto_wake_after"),
+    }
+    if nw and nw in known:
+        return
+    if store.get_state("planned_wake_after") or store.get_state("retry_wake_after") or store.get_state("auto_wake_after"):
+        # A direct write to next_wake_after replaced the stored slots.
+        store.set_state("planned_wake_after", None)
+        store.set_state("planned_wake_reason", None)
+        store.set_state("retry_wake_after", None)
+        store.set_state("retry_wake_reason", None)
+        store.set_state("auto_wake_after", None)
+        store.set_state("auto_wake_reason", None)
+        if not nw:
+            return
+    delta = _parse_wake(nw) if nw else None
+    # An overdue legacy wake is consumed by the tick that is due now.
+    # Only a still-future wake is an explicit plan.
+    if delta is None or delta <= 0:
+        return
+    reason = store.get_state("next_wake_reason") or ""
+    if str(reason).startswith("fallback 300s (model did not call plan_next_wake)"):
+        store.set_state("auto_wake_after", nw)
+        store.set_state("auto_wake_reason", reason)
+        return
+    store.set_state("planned_wake_after", nw)
+    store.set_state("planned_wake_reason", reason)
+
+
+def sync_effective_wake(store) -> None:
+    """Write next_wake_after as the earliest plan, retry, or automatic wake."""
+    choices = []
+    for after_key, reason_key in (
+        ("planned_wake_after", "planned_wake_reason"),
+        ("retry_wake_after", "retry_wake_reason"),
+        ("auto_wake_after", "auto_wake_reason"),
+    ):
+        when = store.get_state(after_key)
+        delta = _parse_wake(when) if when else None
+        if delta is None:
+            continue
+        choices.append((delta, when, store.get_state(reason_key) or ""))
+    if not choices:
+        store.set_state("next_wake_after", None)
+        store.set_state("next_wake_reason", None)
+        return
+    choices.sort(key=lambda item: item[0])
+    _delta, when, reason = choices[0]
+    store.set_state("next_wake_after", when)
+    store.set_state("next_wake_reason", reason)
+
+
+def set_planned_wake(store, when, reason) -> None:
+    store.set_state("planned_wake_after", when)
+    store.set_state("planned_wake_reason", reason or "")
+    store.set_state("auto_wake_after", None)
+    store.set_state("auto_wake_reason", None)
+    sync_effective_wake(store)
+
+
+def clear_planned_wake(store) -> None:
+    store.set_state("planned_wake_after", None)
+    store.set_state("planned_wake_reason", None)
+
+
+def set_retry_wake(store, delay: float, reason: str) -> str:
+    when = after_seconds_iso(delay)
+    store.set_state("retry_wake_after", when)
+    store.set_state("retry_wake_reason", reason)
+    sync_effective_wake(store)
+    return when
+
+
+def clear_retry_wake(store) -> None:
+    store.set_state("retry_wake_after", None)
+    store.set_state("retry_wake_reason", None)
+    sync_effective_wake(store)
+
+
+def set_auto_wake_slot(store, delay: float, reason: str) -> None:
+    store.set_state("auto_wake_after", after_seconds_iso(delay))
+    store.set_state("auto_wake_reason", reason)
+    sync_effective_wake(store)
+
+
+def clear_auto_wake_slot(store) -> None:
+    store.set_state("auto_wake_after", None)
+    store.set_state("auto_wake_reason", None)
+    sync_effective_wake(store)
+
+
 def harness_retry_wake(store) -> bool:
-    reason = (store.get_state("next_wake_reason") or "").strip()
-    return reason in HARNESS_RETRY_REASONS
+    return bool(store.get_state("retry_wake_after"))
 
 
 def next_failure_backoff_seconds(store) -> float:
@@ -360,82 +467,106 @@ def reset_failure_backoff(store) -> None:
         store.set_state("provider_backoff_seconds", None)
 
 
-def _stash_mind_wake(store) -> None:
-    """Remember a still-future mind plan before a harness retry overwrites it."""
-    if harness_retry_wake(store):
-        return
-    if _future_wake_delta(store) is None:
-        return
-    store.set_state("saved_next_wake_after", store.get_state("next_wake_after"))
-    store.set_state("saved_next_wake_reason", store.get_state("next_wake_reason"))
-
-
 def schedule_failure_backoff(store, reason: str, activity: str | None = None) -> float:
-    _stash_mind_wake(store)
+    adopt_legacy_wake(store)
     delay = next_failure_backoff_seconds(store)
-    when = after_seconds_iso(delay)
-    store.set_state("next_wake_after", when)
-    store.set_state("next_wake_reason", reason)
+    when = set_retry_wake(store, delay, reason)
     if activity:
         when_local = format_local(when) or when
         store.add_activity("loop", f"{activity} Retrying at {when_local}.")
     return delay
 
 
-def restore_saved_mind_wake(store) -> bool:
-    """Put back a mind-planned wake that a harness retry overwrote."""
-    saved = store.get_state("saved_next_wake_after")
-    reason = store.get_state("saved_next_wake_reason")
-    store.set_state("saved_next_wake_after", None)
-    store.set_state("saved_next_wake_reason", None)
-    if not saved:
+def clear_harness_retry_wake(store) -> None:
+    clear_retry_wake(store)
+    sync_effective_wake(store)
+
+
+def apply_auto_wake_setting(store, enabled: bool) -> bool:
+    """Apply an automatic-wake change. Returns True when the effective setting changed.
+
+    A missing stored value already means on, so saving on again is a no-op.
+    Turning the setting off drops the automatic wake and keeps an explicit plan.
+    Turning it on schedules the normal 5-minute wake when the mind has no plan
+    and no failure retry.
+    """
+    before = auto_wake_enabled(store)
+    store.set_config("auto_wake", bool(enabled))
+    if before == bool(enabled):
         return False
-    delta = seconds_until(saved)
-    if delta is None or delta <= 0:
-        return False
-    store.set_state("next_wake_after", saved)
-    store.set_state("next_wake_reason", reason)
+    adopt_legacy_wake(store)
+    if enabled:
+        if not store.get_state("planned_wake_after") and not store.get_state("retry_wake_after"):
+            set_auto_wake_slot(
+                store,
+                _FALLBACK_WAKE_SECONDS,
+                f"fallback {_FALLBACK_WAKE_SECONDS}s (model did not call plan_next_wake)",
+            )
+        else:
+            sync_effective_wake(store)
+    else:
+        clear_auto_wake_slot(store)
+        sync_effective_wake(store)
     return True
 
 
-def clear_harness_retry_wake(store) -> None:
-    if not harness_retry_wake(store):
-        return
-    if restore_saved_mind_wake(store):
-        return
-    store.set_state("next_wake_after", None)
-    store.set_state("next_wake_reason", None)
+def _planned_delta(store):
+    adopt_legacy_wake(store)
+    when = store.get_state("planned_wake_after")
+    if not when:
+        return None
+    return _parse_wake(when)
 
 
 def _ensure_wake_plan(store, planned: bool, llm_ok: bool) -> None:
+    adopt_legacy_wake(store)
     if planned:
-        store.set_state("saved_next_wake_after", None)
-        store.set_state("saved_next_wake_reason", None)
+        # plan_next_wake already stored the explicit plan.
+        if store.get_state("next_wake_after") and not store.get_state("planned_wake_after"):
+            set_planned_wake(
+                store,
+                store.get_state("next_wake_after"),
+                store.get_state("next_wake_reason") or "",
+            )
+        clear_retry_wake(store)
+        clear_auto_wake_slot(store)
+        sync_effective_wake(store)
         return
     if llm_ok:
-        clear_harness_retry_wake(store)
+        clear_retry_wake(store)
         reset_failure_backoff(store)
-    if _future_wake_delta(store) is not None and not harness_retry_wake(store):
-        # An early wake (human or mind mail) should not erase a later plan
-        # the mind already set. The status line names that earlier plan.
-        log("🧠 no plan_next_wake — keeping the wake already scheduled")
+        planned_delta = _planned_delta(store)
+        if planned_delta is not None:
+            # Keep a future plan, and fire one that became due during the tick.
+            clear_auto_wake_slot(store)
+            sync_effective_wake(store)
+            log("🧠 no plan_next_wake — keeping the wake already scheduled")
+            return
+        clear_planned_wake(store)
+        if not auto_wake_enabled(store):
+            clear_auto_wake_slot(store)
+            sync_effective_wake(store)
+            log("🧠 no plan_next_wake — waiting for a message")
+            return
+        set_auto_wake_slot(
+            store,
+            _FALLBACK_WAKE_SECONDS,
+            f"fallback {_FALLBACK_WAKE_SECONDS}s (model did not call plan_next_wake)",
+        )
+        log(f"🧠 no plan_next_wake — defaulting to {_FALLBACK_WAKE_SECONDS}s (model did not call plan_next_wake)")
         return
-    if llm_ok and not auto_wake_enabled(store):
-        # Successful tick, no future plan, automatic wake off: wait for a
-        # human or mind message.
-        store.set_state("next_wake_after", None)
-        store.set_state("next_wake_reason", None)
-        log("🧠 no plan_next_wake — waiting for a message")
-        return
-    if not llm_ok and not auto_wake_enabled(store):
+    # Failed call: keep any explicit plan and schedule the retry beside it.
+    if not auto_wake_enabled(store):
         delay = schedule_failure_backoff(store, "retry after failed call")
         log(f"🧠 no plan_next_wake — retrying failed call in {int(delay)}s")
         return
-    secs = _FALLBACK_WAKE_SECONDS
-    store.set_state("next_wake_after", after_seconds_iso(secs))
-    why = "LLM call failed" if not llm_ok else "model did not call plan_next_wake"
-    store.set_state("next_wake_reason", f"fallback {secs}s ({why})")
-    log(f"🧠 no plan_next_wake — defaulting to {secs}s ({why})")
+    planned_delta = _planned_delta(store)
+    if planned_delta is not None and planned_delta > 0 and not store.get_state("retry_wake_after"):
+        sync_effective_wake(store)
+        log("🧠 no plan_next_wake — keeping the wake already scheduled")
+        return
+    set_retry_wake(store, _FALLBACK_WAKE_SECONDS, f"fallback {_FALLBACK_WAKE_SECONDS}s (LLM call failed)")
+    log(f"🧠 no plan_next_wake — defaulting to {_FALLBACK_WAKE_SECONDS}s (LLM call failed)")
 
 
 def _coerce_max_context(raw) -> int:
