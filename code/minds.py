@@ -10,8 +10,16 @@ import shutil
 import threading
 import time
 
-from agent import log, reset_log_name, run_think_loop, set_log_name
-from clock import after_seconds_iso, format_local, seconds_until, utcnow_iso
+from agent import (
+    clear_harness_retry_wake,
+    log,
+    reset_failure_backoff,
+    reset_log_name,
+    run_think_loop,
+    schedule_failure_backoff,
+    set_log_name,
+)
+from clock import seconds_until, utcnow_iso
 from groups import group_id_for
 from llm_auto import (
     NO_HEALTHY_PROVIDER,
@@ -41,9 +49,6 @@ from tools.run_terminal import expire_terminal_output
 
 _MAX_SLEEP_SECONDS = 24 * 3600
 _DEFAULT_SLEEP_SECONDS = 300.0
-# No healthy Auto provider: wait 30s, then double, capped at 10 minutes.
-_PROVIDER_BACKOFF_START = 30.0
-_PROVIDER_BACKOFF_CAP = 600.0
 # Early mind-to-mind wakes only interrupt a sleep longer than this.
 _MIND_WAKE_HORIZON_SECONDS = 300.0
 # Per sender→recipient pair: at most this many early wakes in the window.
@@ -96,37 +101,31 @@ def _seconds_until_wake(store: MindStore) -> float | None:
     return 0.0
 
 
-def _next_provider_backoff_seconds(store: MindStore) -> float:
-    """30s, then double on each consecutive miss, capped at 10 minutes."""
+def _schedule_provider_backoff(store: MindStore) -> float:
+    return schedule_failure_backoff(
+        store,
+        "waiting for a healthy Auto provider",
+        activity="Waiting for a healthy Auto provider.",
+    )
+
+
+def _failed_tick_retry_seconds(store: MindStore) -> float:
+    """How long to wait before retrying an unread human message after a failed tick."""
+    status = store.get_state("last_loop_status") or ""
+    reason = (store.get_state("next_wake_reason") or "").strip()
+    use_backoff = (
+        "no healthy auto provider" in status
+        or reason in ("waiting for a healthy Auto provider", "retry after failed call")
+        or (not auto_wake_enabled(store) and "llm_failed" in status)
+    )
+    if not use_backoff:
+        return 30.0
     prev = store.get_state("provider_backoff_seconds")
     try:
-        prev_n = float(prev) if prev is not None else 0.0
+        delay = float(prev) if prev is not None else 30.0
     except (TypeError, ValueError):
-        prev_n = 0.0
-    if prev_n < _PROVIDER_BACKOFF_START:
-        delay = _PROVIDER_BACKOFF_START
-    else:
-        delay = min(_PROVIDER_BACKOFF_CAP, prev_n * 2.0)
-    store.set_state("provider_backoff_seconds", delay)
-    return delay
-
-
-def _reset_provider_backoff(store: MindStore) -> None:
-    if store.get_state("provider_backoff_seconds") is not None:
-        store.set_state("provider_backoff_seconds", None)
-
-
-def _schedule_provider_backoff(store: MindStore) -> float:
-    delay = _next_provider_backoff_seconds(store)
-    when = after_seconds_iso(delay)
-    store.set_state("next_wake_after", when)
-    store.set_state("next_wake_reason", "waiting for a healthy Auto provider")
-    when_local = format_local(when) or when
-    store.add_activity(
-        "loop",
-        f"Waiting for a healthy Auto provider. Retrying at {when_local}.",
-    )
-    return delay
+        delay = 30.0
+    return max(30.0, delay)
 
 
 def _provision_container(store: MindStore) -> None:
@@ -376,7 +375,8 @@ class MindRuntime:
         failed = "llm_failed" in (status or "")
         if not failed:
             self.suppress_until_id = 0
-            _reset_provider_backoff(self.store)
+            reset_failure_backoff(self.store)
+            clear_harness_retry_wake(self.store)
         unseen = self._unseen_human()
         unread_mail = self.store.unread_mind_message_count() > 0
         if unseen and not failed:
@@ -510,9 +510,15 @@ class MindRuntime:
                     continue
                 last_seen_now = int(self.store.get_state("last_seen_message_id") or 0)
                 if self.suppress_until_id > last_seen_now and not stop_event.is_set():
-                    log("🧠 unread message after a failed tick — retrying in 30s")
-                    self.store.set_state("next_wake_reason", "retry after failed tick")
-                    wake_event.wait(timeout=30)
+                    delay = _failed_tick_retry_seconds(self.store)
+                    log(f"🧠 unread message after a failed tick — retrying in {int(delay)}s")
+                    reason = (self.store.get_state("next_wake_reason") or "").strip()
+                    if reason not in (
+                        "waiting for a healthy Auto provider",
+                        "retry after failed call",
+                    ):
+                        self.store.set_state("next_wake_reason", "retry after failed tick")
+                    wake_event.wait(timeout=delay)
                     wake_event.clear()
                     self.suppress_until_id = 0
                     if not stop_event.is_set():

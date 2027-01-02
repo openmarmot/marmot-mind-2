@@ -693,7 +693,10 @@ def create_app(
                 flag = body.get("auto_wake")
                 if not isinstance(flag, bool):
                     raise ValueError("auto_wake must be true or false")
+                previous = rt.store.get_config("auto_wake")
                 rt.store.set_config("auto_wake", flag)
+                if previous != flag and rt.loop_running and not rt.thinking:
+                    rt.loop_wake.set()
         except ValueError as e:
             return jsonify({"error": str(e)}), 400
         return jsonify({"ok": True, "mind": _mind_with_group(rt)})

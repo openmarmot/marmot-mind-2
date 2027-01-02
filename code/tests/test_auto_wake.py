@@ -9,7 +9,7 @@ from unittest import mock
 
 import agent
 from auth_support import make_authed_app
-from clock import after_seconds_iso
+from clock import after_seconds_iso, seconds_until
 from minds import MindManager, MindRuntime, _seconds_until_wake
 from storage import MindStore, auto_wake_enabled
 
@@ -127,10 +127,49 @@ class AutoWakePlanTests(unittest.TestCase):
             )
         self.assertIn("llm_failed", status)
         self.assertTrue(self.store.get_state("next_wake_after"))
-        self.assertIn("LLM call failed", self.store.get_state("next_wake_reason") or "")
+        self.assertEqual(self.store.get_state("next_wake_reason"), "retry after failed call")
         sleep_for = _seconds_until_wake(self.store)
         self.assertIsNotNone(sleep_for)
         self.assertGreater(sleep_for, 0)
+
+    def test_failed_calls_back_off_and_reset_when_auto_wake_is_off(self):
+        expected = [30, 60, 120, 240, 480, 600, 600]
+        for want in expected:
+            with mock.patch("agent.requests.post", side_effect=RuntimeError("down")):
+                status = agent.run_think_loop(
+                    self.store,
+                    "You are a mind.",
+                    human_name="Andrew",
+                    session_seconds=10,
+                    total_uptime=10,
+                )
+            self.assertIn("llm_failed", status)
+            self.assertEqual(self.store.get_state("provider_backoff_seconds"), float(want))
+            self.assertEqual(self.store.get_state("next_wake_reason"), "retry after failed call")
+            delay = seconds_until(self.store.get_state("next_wake_after"))
+            self.assertGreater(delay, want - 2)
+            self.assertLessEqual(delay, want + 1)
+
+        with mock.patch("agent.requests.post", return_value=_ok_reply()):
+            agent.run_think_loop(
+                self.store,
+                "You are a mind.",
+                human_name="Andrew",
+                session_seconds=10,
+                total_uptime=10,
+            )
+        self.assertIsNone(self.store.get_state("provider_backoff_seconds"))
+        self.assertIsNone(self.store.get_state("next_wake_after"))
+
+        with mock.patch("agent.requests.post", side_effect=RuntimeError("down")):
+            agent.run_think_loop(
+                self.store,
+                "You are a mind.",
+                human_name="Andrew",
+                session_seconds=10,
+                total_uptime=10,
+            )
+        self.assertEqual(self.store.get_state("provider_backoff_seconds"), 30.0)
 
     def test_prompt_and_status_do_not_mention_auto_wake(self):
         status = agent.build_status(

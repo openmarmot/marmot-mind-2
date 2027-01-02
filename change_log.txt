@@ -1,9 +1,9 @@
 -----------------------
 january 2 2027
-- when every auto provider is unhealthy the mind waits 30s, then doubles that wait on each consecutive miss, capped at 10 minutes. a successful tick resets the wait. a human message still wakes it promptly. activity and the next wake say it is waiting for a provider and when it will retry
-- each mind has an automatic wake setting, on by default. when it is off and no wake is scheduled, the mind sleeps until a human or mind message. a wake the mind scheduled still fires. the prompt does not mention the setting
+- when every auto provider is unhealthy the mind waits 30s, then doubles that wait on each consecutive miss, capped at 10 minutes. a successful tick resets the wait and drops that retry wake. a human message still wakes it promptly, and an unread message retries on the same backoff while providers stay down. activity and the next wake say it is waiting for a provider and when it will retry
+- each mind has an automatic wake setting, on by default. when it is off and no wake is scheduled, the mind sleeps until a human or mind message. a wake the mind scheduled still fires. if the model keeps failing, the mind retries with the same 30s doubling backoff, capped at 10 minutes. the prompt does not mention the setting
 - a malformed http request no longer crashes the request logger. the server still returns the parse error
-- large terminal output is saved in workspace/terminal-output/. files there older than 7 days are deleted. cleanup touches only that folder
+- large terminal output is saved in workspace/terminal-output/. files there older than 7 days are deleted. cleanup touches only that folder and does not follow a symlink out of the workspace
 -----------------------
 december 31 2026
 - the web ui now requires a password. the first start asks for one and stores a scrypt hash in ~/.config/marmot-mind-2, not in the repo. logged-out requests get the login page. sessions are httponly cookies in server memory, login failures back off, and state-changing requests must send a matching origin. ./start.sh --set-password changes the password. mind loops keep running after logout

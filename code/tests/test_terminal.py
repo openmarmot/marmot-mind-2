@@ -4,6 +4,8 @@ import tempfile
 import unittest
 from unittest import mock
 
+from minds import MindRuntime
+from storage import MindStore
 from tools.context import ToolContext
 from tools.run_terminal import (
     _present_stream,
@@ -214,7 +216,97 @@ class TerminalOutputExpiryTests(unittest.TestCase):
 
     def test_cleanup_permission_error_does_not_break_the_write(self):
         raw = "line\n" * 8000
-        with mock.patch("tools.run_terminal.os.listdir", side_effect=PermissionError("denied")):
+        with mock.patch("tools.run_terminal.os.scandir", side_effect=PermissionError("denied")):
             shown = _present_stream("STDOUT", raw, self.tmp.name)
         self.assertIn("saved to", shown)
         self.assertEqual(len(_spill_files(self.tmp.name)), 1)
+
+    def test_unlink_permission_error_does_not_break_cleanup_or_write(self):
+        old = os.path.join(self.tmp.name, "terminal-output", "terminal-stdout-old.txt")
+        week = 7 * 24 * 3600
+        self._write(old, week + 60, "old")
+        raw = "line\n" * 8000
+        with mock.patch("tools.run_terminal.time.time", return_value=self.now):
+            with mock.patch("tools.run_terminal.os.unlink", side_effect=PermissionError("denied")):
+                expire_terminal_output(self.tmp.name, now=self.now)
+                shown = _present_stream("STDOUT", raw, self.tmp.name)
+        self.assertTrue(os.path.isfile(old))
+        self.assertIn("saved to", shown)
+
+    def test_symlinked_terminal_output_does_not_touch_the_target(self):
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        victim = os.path.join(outside.name, "terminal-stdout-old.txt")
+        week = 7 * 24 * 3600
+        self._write(victim, week + 60, "outside")
+        os.chmod(outside.name, 0o700)
+        before_mode = os.stat(outside.name).st_mode & 0o777
+        os.symlink(outside.name, os.path.join(self.tmp.name, "terminal-output"))
+        raw = "line\n" * 8000
+        with mock.patch("tools.run_terminal.time.time", return_value=self.now):
+            expire_terminal_output(self.tmp.name, now=self.now)
+            shown = _present_stream("STDOUT", raw, self.tmp.name)
+        self.assertTrue(os.path.isfile(victim))
+        self.assertEqual(os.listdir(outside.name), ["terminal-stdout-old.txt"])
+        self.assertEqual(os.stat(outside.name).st_mode & 0o777, before_mode)
+        self.assertNotIn("saved to", shown)
+        self.assertTrue(os.path.islink(os.path.join(self.tmp.name, "terminal-output")))
+
+    def test_symlinked_entry_inside_terminal_output_is_not_followed(self):
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        victim = os.path.join(outside.name, "secret.txt")
+        week = 7 * 24 * 3600
+        self._write(victim, week + 60, "secret")
+        folder = os.path.join(self.tmp.name, "terminal-output")
+        os.makedirs(folder, exist_ok=True)
+        os.symlink(victim, os.path.join(folder, "terminal-stdout-link.txt"))
+        expire_terminal_output(self.tmp.name, now=self.now)
+        self.assertTrue(os.path.isfile(victim))
+        self.assertTrue(os.path.islink(os.path.join(folder, "terminal-stdout-link.txt")))
+
+    def test_tick_start_expires_old_terminal_output(self):
+        previous = os.environ.get("MARMOT_SANDBOX")
+        os.environ["MARMOT_SANDBOX"] = "off"
+        self.addCleanup(
+            lambda: os.environ.__setitem__("MARMOT_SANDBOX", previous)
+            if previous is not None
+            else os.environ.pop("MARMOT_SANDBOX", None)
+        )
+        store = MindStore(self.tmp.name, "ada")
+        store.set_config("llm_base_url", "http://127.0.0.1:8000/v1")
+        store.set_config("llm_model", "test-model")
+        old = os.path.join(store.workspace_dir, "terminal-output", "terminal-stdout-old.txt")
+        keeper = os.path.join(store.workspace_dir, "notes.txt")
+        week = 7 * 24 * 3600
+        self._write(old, week + 90, "old")
+        self._write(keeper, week + 90, "keep")
+        rt = MindRuntime(store, "You are a mind.", lambda: {})
+        with mock.patch("tools.run_terminal.time.time", return_value=self.now):
+            with mock.patch("minds.run_think_loop", return_value="turns=1 reply=no"):
+                rt.run_tick()
+        self.assertFalse(os.path.exists(old))
+        self.assertTrue(os.path.isfile(keeper))
+
+    def test_tick_survives_unlink_permission_error(self):
+        previous = os.environ.get("MARMOT_SANDBOX")
+        os.environ["MARMOT_SANDBOX"] = "off"
+        self.addCleanup(
+            lambda: os.environ.__setitem__("MARMOT_SANDBOX", previous)
+            if previous is not None
+            else os.environ.pop("MARMOT_SANDBOX", None)
+        )
+        store = MindStore(self.tmp.name, "ada")
+        store.set_config("llm_base_url", "http://127.0.0.1:8000/v1")
+        store.set_config("llm_model", "test-model")
+        old = os.path.join(store.workspace_dir, "terminal-output", "terminal-stdout-old.txt")
+        week = 7 * 24 * 3600
+        self._write(old, week + 90, "old")
+        rt = MindRuntime(store, "You are a mind.", lambda: {})
+        with mock.patch("tools.run_terminal.time.time", return_value=self.now):
+            with mock.patch("tools.run_terminal.os.unlink", side_effect=PermissionError("denied")):
+                with mock.patch("minds.run_think_loop", return_value="turns=1 reply=no"):
+                    status, again = rt.run_tick()
+        self.assertEqual(status, "turns=1 reply=no")
+        self.assertFalse(again)
+        self.assertTrue(os.path.isfile(old))
