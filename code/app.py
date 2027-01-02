@@ -53,7 +53,7 @@ from llm_auto import (
     public_auto_settings,
 )
 from mind_mail import parse_messaging_scope, set_messaging_scope
-from minds import MindManager, valid_username
+from minds import MindManager, parse_auto_wake, valid_username
 from sandbox import describe_sandbox, mind_container_status
 from security import SAFE_METHODS, apply_security_headers, is_loopback_host, origin_ok
 
@@ -689,6 +689,8 @@ def create_app(
                 if not isinstance(flag, bool):
                     raise ValueError("mind_messaging_enabled must be true or false")
                 set_messaging_scope(rt.store, "all" if flag else "none")
+            if "auto_wake" in body:
+                rt.store.set_config("auto_wake", parse_auto_wake(body.get("auto_wake")))
         except ValueError as e:
             return jsonify({"error": str(e)}), 400
         return jsonify({"ok": True, "mind": _mind_with_group(rt)})
@@ -917,7 +919,8 @@ def create_app(
 
 class QuietRequestHandler(WSGIRequestHandler):
     def log_request(self, code="-", size="-"):
-        path = self.path.split("?", 1)[0]
+        raw = getattr(self, "path", "") or ""
+        path = raw.split("?", 1)[0] if isinstance(raw, str) else ""
         if "/files/" in path:
             return
         if path in ("/api/minds", "/api/groups", "/health") and str(code).startswith("2"):

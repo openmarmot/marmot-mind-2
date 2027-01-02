@@ -968,6 +968,11 @@
           <p class="muted" id="m-messaging-hint" hidden>This mind is currently ungrouped, so it cannot reach other minds until placed in a group.</p>
         </div>
         <div class="settings-group">
+          <h3>Automatic wake</h3>
+          <p class="muted" style="margin:0">When this is on, a mind that does not schedule its next think wakes after 5 minutes. When it is off, the mind sleeps until a human or another mind writes, unless it scheduled a wake itself.</p>
+          <label class="check"><input id="m-auto-wake" type="checkbox" checked> Wake on its own if it does not schedule the next think</label>
+        </div>
+        <div class="settings-group">
           <h3>Web Search</h3>
           <p class="muted" style="margin:0">This mind’s Brave Search key. Auto and Manual do not change it.</p>
           <div class="field">Brave search key
@@ -1589,7 +1594,8 @@ function subtitle(m) {
   const up = m.session_seconds < 60 ? "Just started" : ("Up " + formatDuration(m.session_seconds));
   const wake = wakePhrase(m.next_wake_after);
   let line = wake ? `${up} · ${wake}` : up;
-  if ((m.last_loop_status || "").includes("llm_failed")) line += " · last loop failed";
+  if ((m.next_wake_reason || "") === "waiting for a provider") line += " · waiting for a provider";
+  else if ((m.last_loop_status || "").includes("llm_failed")) line += " · last loop failed";
   return line;
 }
 
@@ -2364,6 +2370,7 @@ function fillMindDrawer(m, opts) {
     fillGroupSelect(m);
     fillMessagingScope(mindMessagingScope(m));
     updateMessagingHint(m);
+    $("m-auto-wake").checked = m.config.auto_wake !== false;
     if (!$("m-brave").matches(":focus")) {
       $("m-brave").value = "";
       $("m-brave").placeholder = m.config.brave_api_key_set ? "Key saved — type to replace" : "optional";
@@ -2720,6 +2727,7 @@ function mindSaveBody(opts) {
     if (brave) body.brave_api_key = brave;
   }
   body.mind_messaging_scope = selectedMessagingScope();
+  body.auto_wake = Boolean($("m-auto-wake").checked);
   if (mindSaver.savedMode === "manual" && mode === "auto") body.llm_mode = "manual";
   return body;
 }
@@ -3329,6 +3337,10 @@ document.querySelectorAll('input[name="m-messaging-scope"]').forEach((el) => {
     mindSaver.dirty = true;
     flushMindSave({ force: true }).catch((err) => setSaveStatus("m-save-status", err.message, "error"));
   });
+});
+$("m-auto-wake").addEventListener("change", () => {
+  mindSaver.dirty = true;
+  flushMindSave({ force: true }).catch((err) => setSaveStatus("m-save-status", err.message, "error"));
 });
 $("open-inbox").addEventListener("click", () => {
   state.inboxOpen = !state.inboxOpen;

@@ -325,13 +325,29 @@ def _future_wake_line(store) -> str:
     return line
 
 
+def _auto_wake_enabled(store) -> bool:
+    value = store.get_config("auto_wake", True)
+    if isinstance(value, bool):
+        return value
+    return True
+
+
 def _ensure_wake_plan(store, planned: bool, llm_ok: bool) -> None:
     if planned:
         return
     if _future_wake_delta(store) is not None:
-        # An early wake (human or mind mail) should not erase a later plan
-        # the mind already set. The status line names that earlier plan.
-        log("🧠 no plan_next_wake — keeping the wake already scheduled")
+        reason = store.get_state("next_wake_reason")
+        fallback = isinstance(reason, str) and reason.strip().lower().startswith("fallback ")
+        if _auto_wake_enabled(store) or not fallback:
+            # An early wake (human or mind mail) should not erase a later plan
+            # the mind already set. The status line names that earlier plan.
+            log("🧠 no plan_next_wake — keeping the wake already scheduled")
+            return
+    if not _auto_wake_enabled(store):
+        # Sleep until a human or another mind writes. Do not tell the mind.
+        store.set_state("next_wake_after", None)
+        store.set_state("next_wake_reason", None)
+        log("🧠 no plan_next_wake — waiting for a message")
         return
     secs = _FALLBACK_WAKE_SECONDS
     store.set_state("next_wake_after", after_seconds_iso(secs))

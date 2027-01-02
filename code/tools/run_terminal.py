@@ -3,9 +3,10 @@ import os
 import secrets
 import signal
 import subprocess
+import time
 
 from clock import utcnow
-from sandbox import SandboxError
+from sandbox import SandboxError, sandbox_enabled
 
 _RUN_TERMINAL_TIMEOUT = 300
 _KILL_DRAIN_TIMEOUT = 5
@@ -22,6 +23,8 @@ _SECTION_CAP = 1_100
 _STRING_CAP = 160
 _LIST_LABEL_ONLY = 12
 _DEPTH_CAP = 6
+_TERMINAL_OUTPUT_DIR = "terminal-output"
+_TERMINAL_OUTPUT_TTL_SECONDS = 7 * 24 * 3600
 
 _RUN_TERMINAL_TOOL = {
     "type": "function",
@@ -33,8 +36,8 @@ _RUN_TERMINAL_TOOL = {
             "Chat uploads are files in /workspace/uploads. "
             "Install packages with dnf install -y or pip install. They persist across commands. "
             "Returns the exit code, stdout, and stderr. "
-            "Plain output over 32k characters is written to a file there, with a short preview. "
-            "JSON over 8k characters is written to a file there and this reply is a digest of the whole document. "
+            "Plain output over 32k characters is written to a file in terminal-output/, with a short preview. "
+            "JSON over 8k characters is written to a file in terminal-output/ and this reply is a digest of the whole document. "
             "Read that file for a cut field. Do not run the same command again."
         ),
         "parameters": {
@@ -71,6 +74,67 @@ def _write_output(label: str, text: str, workdir: str, suffix: str) -> str:
         if not text.endswith("\n"):
             f.write("\n")
     return name
+
+
+def expire_terminal_output(workdir: str, *, now: float | None = None) -> None:
+    """Delete files in workspace/terminal-output older than 7 days.
+
+    Touches only that subfolder. A missing folder, a symlink, or a file the
+    process cannot delete is left alone so a tool call still returns.
+    """
+    if not workdir:
+        return
+    folder = os.path.join(workdir, _TERMINAL_OUTPUT_DIR)
+    try:
+        if os.path.islink(folder) or not os.path.isdir(folder):
+            return
+        root = os.path.realpath(folder)
+        workspace = os.path.realpath(workdir)
+        if root != os.path.join(workspace, _TERMINAL_OUTPUT_DIR) and not root.startswith(
+            workspace + os.sep
+        ):
+            return
+        names = os.listdir(folder)
+    except OSError:
+        return
+    cutoff = (time.time() if now is None else float(now)) - _TERMINAL_OUTPUT_TTL_SECONDS
+    for name in names:
+        if not name or name in (".", "..") or os.sep in name or (os.altsep and os.altsep in name):
+            continue
+        path = os.path.join(folder, name)
+        try:
+            if os.path.islink(path) or not os.path.isfile(path):
+                continue
+            real = os.path.realpath(path)
+            if real != path and not real.startswith(root + os.sep):
+                continue
+            if os.path.getmtime(path) < cutoff:
+                os.remove(path)
+        except OSError:
+            continue
+
+
+def _write_terminal_output(label: str, text: str, workdir: str, suffix: str) -> str:
+    expire_terminal_output(workdir)
+    folder = os.path.join(workdir, _TERMINAL_OUTPUT_DIR)
+    os.makedirs(folder, exist_ok=True)
+    stamp = utcnow().strftime("%Y%m%dT%H%M%SZ")
+    name = f"terminal-{label.lower()}-{stamp}-{secrets.token_hex(3)}.{suffix}"
+    path = os.path.join(folder, name)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+        if not text.endswith("\n"):
+            f.write("\n")
+    return name
+
+
+def shown_terminal_output_path(workdir: str, name: str, *, sandbox: bool | None = None) -> str:
+    """Path the mind should open. Sandbox cwd is /workspace."""
+    rel = f"{_TERMINAL_OUTPUT_DIR}/{name}"
+    use_sandbox = sandbox_enabled() if sandbox is None else bool(sandbox)
+    if use_sandbox:
+        return f"/workspace/{rel}"
+    return os.path.join(os.path.abspath(workdir or "."), _TERMINAL_OUTPUT_DIR, name)
 
 
 def _scalar(value):
@@ -299,41 +363,43 @@ def _digest_block(value, limit: int, depth: int, heading: str | None = None) -> 
     return "\n".join(lines)
 
 
-def _present_stream(label: str, text: str, workdir: str) -> str:
+def _present_stream(label: str, text: str, workdir: str, *, sandbox: bool | None = None) -> str:
     """Return a stream for the tool reply. Large JSON becomes a digest plus a file."""
     if not text:
         return ""
     parsed = _parse_json(text)
     if parsed is not None and len(text) > _JSON_INLINE:
-        name = _write_output(label, text, workdir, "json")
+        name = _write_terminal_output(label, text, workdir, "json")
+        shown = shown_terminal_output_path(workdir, name, sandbox=sandbox)
         digest = digest_json(parsed)
         return (
-            f"{label} is {len(text)} characters of JSON, saved to {name}. "
+            f"{label} is {len(text)} characters of JSON, saved to {shown}. "
             "The digest below is the whole document. "
-            f"Read {name} only for a field this digest cut. "
+            f"Read {shown} only for a field this digest cut. "
             "Do not run the same command again.\n"
             f"{digest}"
         )
     if len(text) <= _INLINE_LIMIT:
         return f"{label}:\n{text}"
-    name = _write_output(label, text, workdir, "txt")
+    name = _write_terminal_output(label, text, workdir, "txt")
+    shown = shown_terminal_output_path(workdir, name, sandbox=sandbox)
     preview = text[:_PREVIEW]
     return (
-        f"{label} is {len(text)} characters — saved to {name}. "
+        f"{label} is {len(text)} characters — saved to {shown}. "
         "Read that file. Do not run the same command again to see the rest. "
         f"First {_PREVIEW} characters:\n{preview}"
     )
 
 
-def _finish(stdout, stderr, returncode, timed_out, workdir: str) -> str:
+def _finish(stdout, stderr, returncode, timed_out, workdir: str, *, sandbox: bool | None = None) -> str:
     parts = []
     if timed_out:
         parts.append(f"Error: timed out after {_RUN_TERMINAL_TIMEOUT}s (process killed)")
     parts.append(f"Exit code: {returncode}")
-    out = _present_stream("STDOUT", stdout or "", workdir)
+    out = _present_stream("STDOUT", stdout or "", workdir, sandbox=sandbox)
     if out:
         parts.append(out)
-    err = _present_stream("STDERR", stderr or "", workdir)
+    err = _present_stream("STDERR", stderr or "", workdir, sandbox=sandbox)
     if err:
         parts.append(err)
     return "\n".join(parts)
@@ -352,7 +418,9 @@ def execute_run_terminal(ctx, command: str) -> str:
             result = sandbox.run_shell(mind, workdir, command, _RUN_TERMINAL_TIMEOUT)
         except SandboxError as exc:
             return f"Error: {exc}"
-        return _finish(result.stdout, result.stderr, result.returncode, result.timed_out, workdir)
+        return _finish(
+            result.stdout, result.stderr, result.returncode, result.timed_out, workdir, sandbox=True
+        )
     try:
         proc = subprocess.Popen(
             command,
@@ -397,4 +465,4 @@ def execute_run_terminal(ctx, command: str) -> str:
                 pass
             stdout, stderr = "", ""
 
-    return _finish(stdout, stderr, proc.returncode, timed_out, workdir)
+    return _finish(stdout, stderr, proc.returncode, timed_out, workdir, sandbox=False)

@@ -1,4 +1,10 @@
 -----------------------
+january 2 2027
+- when every auto provider is unhealthy, the mind waits 30 seconds and doubles that wait after each consecutive miss, up to 10 minutes. a successful tick resets the wait. a human message still wakes it promptly. status and activity say it is waiting for a provider and when it will retry
+- each mind has an automatic wake setting, on by default. when it is off and the mind has not scheduled a wake, it sleeps until a human or another mind writes. a wake the mind scheduled still fires. the prompt does not mention the setting
+- a malformed http request no longer crashes the request logger while the server sends the error response
+- large run_terminal output is saved in workspace/terminal-output. files in that folder older than 7 days are deleted. other workspace files, including older top-level terminal-* files, are left alone
+-----------------------
 december 31 2026
 - the web ui now requires a password. the first start asks for one and stores a scrypt hash in ~/.config/marmot-mind-2, not in the repo. logged-out requests get the login page. sessions are httponly cookies in server memory, login failures back off, and state-changing requests must send a matching origin. ./start.sh --set-password changes the password. mind loops keep running after logout
 -----------------------

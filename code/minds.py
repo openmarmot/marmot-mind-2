@@ -11,7 +11,7 @@ import threading
 import time
 
 from agent import log, reset_log_name, run_think_loop, set_log_name
-from clock import seconds_until, utcnow_iso
+from clock import after_seconds_iso, format_local, seconds_until, utcnow_iso
 from groups import group_id_for
 from llm_auto import (
     NO_HEALTHY_PROVIDER,
@@ -37,9 +37,16 @@ from mind_mail import (
 from personality import next_reflection_at
 from sandbox import SandboxError, configured_sandbox, sandbox_enabled
 from storage import MindStore, list_usernames, safe_filename
+from tools.run_terminal import expire_terminal_output
 
 _MAX_SLEEP_SECONDS = 24 * 3600
 _DEFAULT_SLEEP_SECONDS = 300.0
+# Wait until a human or mind message. Used when auto_wake is off and nothing is scheduled.
+_WAIT_FOR_MESSAGE = float("inf")
+# Auto provider outage: 30s, then double, capped at 10 minutes.
+_PROVIDER_BACKOFF_START = 30.0
+_PROVIDER_BACKOFF_CAP = 600.0
+_PROVIDER_WAIT_REASON = "waiting for a provider"
 # Early mind-to-mind wakes only interrupt a sleep longer than this.
 _MIND_WAKE_HORIZON_SECONDS = 300.0
 # Per sender→recipient pair: at most this many early wakes in the window.
@@ -75,8 +82,58 @@ def _personality_history(store: MindStore) -> list:
     return out
 
 
+def auto_wake_enabled(store: MindStore) -> bool:
+    """True unless this mind has auto_wake stored as false. Missing means on."""
+    value = store.get_config("auto_wake", True)
+    if isinstance(value, bool):
+        return value
+    return True
+
+
+def parse_auto_wake(value) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError("auto_wake must be true or false")
+    return value
+
+
+def _is_fallback_wake_reason(reason) -> bool:
+    text = reason.strip().lower() if isinstance(reason, str) else ""
+    return text.startswith("fallback ")
+
+
+def _honors_scheduled_wake(store: MindStore) -> bool:
+    """Whether next_wake_after should drive sleep and startup.
+
+    Auto-wake on keeps today's behavior. Auto-wake off still honors a wake the
+    mind set, a provider backoff, and a failed-tick retry. A leftover 5-minute
+    fallback does not count as a scheduled wake.
+    """
+    if auto_wake_enabled(store):
+        return True
+    nw = store.get_state("next_wake_after")
+    if not nw or seconds_until(nw) is None:
+        return False
+    return not _is_fallback_wake_reason(store.get_state("next_wake_reason"))
+
+
+def provider_backoff_seconds(failures: int) -> float:
+    """Delay before the next Auto health check. failures is the count already used."""
+    try:
+        n = max(0, int(failures))
+    except (TypeError, ValueError):
+        n = 0
+    delay = _PROVIDER_BACKOFF_START * (2 ** n)
+    return min(_PROVIDER_BACKOFF_CAP, delay)
+
+
 def _seconds_until_wake(store: MindStore) -> float:
-    """Seconds until next_wake_after. Overdue → 0. Missing → 5 min. Cap 24h."""
+    """Seconds until next_wake_after. Overdue → 0. Missing → 5 min. Cap 24h.
+
+    When auto_wake is off and there is no honored schedule, returns inf so the
+    loop waits for a message instead of the 5-minute fallback.
+    """
+    if not _honors_scheduled_wake(store):
+        return _WAIT_FOR_MESSAGE
     nw = store.get_state("next_wake_after")
     if not nw:
         return _DEFAULT_SLEEP_SECONDS
@@ -290,9 +347,15 @@ class MindRuntime:
                 llm = resolve_auto_llm(data)
                 if llm is None:
                     status = f"llm_failed: {NO_HEALTHY_PROVIDER}"
+                    retry_note = self._schedule_provider_backoff()
+                    if retry_note:
+                        status = f"{status}; waiting for a provider, {retry_note}"
                     self.store.set_state("last_loop_status", status)
                     self.store.set_state("last_loop_at", utcnow_iso())
-                    self.store.add_activity("loop", "No healthy Auto provider.")
+                    activity = "Waiting for a provider."
+                    if retry_note:
+                        activity = f"Waiting for a provider. {retry_note[0].upper() + retry_note[1:]}."
+                    self.store.add_activity("loop", activity)
                     log(f"🧠 {status}")
                     return status
                 llm_resolver = self.resolve_call_llm
@@ -311,6 +374,40 @@ class MindRuntime:
             manager=self.manager,
         )
 
+    def _provider_backoff_needed(self) -> bool:
+        """Backoff is for work that still needs a provider.
+
+        Auto-wake on always retries. Auto-wake off retries only when a human
+        message, mind mail, or an honored schedule is waiting.
+        """
+        if auto_wake_enabled(self.store):
+            return True
+        if self._unseen_human():
+            return True
+        if self.store.unread_mind_message_count() > 0:
+            return True
+        return _honors_scheduled_wake(self.store)
+
+    def _schedule_provider_backoff(self) -> str:
+        """Set the next wake after every Auto provider is unhealthy.
+
+        Returns a short retry note for status, or "" when nothing is waiting.
+        """
+        if not self._provider_backoff_needed():
+            return ""
+        failures = self.store.get_state("provider_unhealthy_failures") or 0
+        delay = provider_backoff_seconds(failures)
+        try:
+            used = max(0, int(failures))
+        except (TypeError, ValueError):
+            used = 0
+        self.store.set_state("provider_unhealthy_failures", used + 1)
+        when = after_seconds_iso(delay)
+        self.store.set_state("next_wake_after", when)
+        self.store.set_state("next_wake_reason", _PROVIDER_WAIT_REASON)
+        stamp = format_local(when) or when
+        return f"retrying at {stamp}"
+
     def run_tick(
         self,
         reason: str | None = None,
@@ -322,6 +419,10 @@ class MindRuntime:
                 self.store.set_state("wake_reason", reason)
             self.thinking = True
             try:
+                try:
+                    expire_terminal_output(self.store.workspace_dir)
+                except Exception:
+                    pass
                 status = self._run_tick_llm()
             finally:
                 self.thinking = False
@@ -331,6 +432,7 @@ class MindRuntime:
         failed = "llm_failed" in (status or "")
         if not failed:
             self.suppress_until_id = 0
+            self.store.set_state("provider_unhealthy_failures", 0)
         unseen = self._unseen_human()
         unread_mail = self.store.unread_mind_message_count() > 0
         if unseen and not failed:
@@ -378,8 +480,13 @@ class MindRuntime:
         Does not clear wake_event before waiting, so a human message that
         arrived during the startup settle still interrupts this sleep.
         """
-        log(f"🧠 sleeping ~{int(sleep_secs)}s (a new message wakes immediately)")
-        woke = wake_event.wait(timeout=sleep_secs)
+        if sleep_secs == _WAIT_FOR_MESSAGE:
+            log("🧠 sleeping until a message (a new message wakes immediately)")
+            timeout = None
+        else:
+            log(f"🧠 sleeping ~{int(sleep_secs)}s (a new message wakes immediately)")
+            timeout = sleep_secs
+        woke = wake_event.wait(timeout=timeout)
         wake_event.clear()
         if stop_event.is_set():
             return False
@@ -413,14 +520,17 @@ class MindRuntime:
             sender = self._unread_mail_sender()
             self.store.set_state("wake_reason", f"message from mind {sender}")
             return True
-        nw = self.store.get_state("next_wake_after")
-        delta = seconds_until(nw) if nw else None
-        if delta is not None:
-            if delta > 0:
-                sleep_secs = min(float(_MAX_SLEEP_SECONDS), delta)
-                return self._sleep_until_wake(stop_event, wake_event, sleep_secs)
-            self.store.set_state("wake_reason", self._scheduled_wake_reason())
-            return True
+        if _honors_scheduled_wake(self.store):
+            nw = self.store.get_state("next_wake_after")
+            delta = seconds_until(nw) if nw else None
+            if delta is not None:
+                if delta > 0:
+                    sleep_secs = min(float(_MAX_SLEEP_SECONDS), delta)
+                    return self._sleep_until_wake(stop_event, wake_event, sleep_secs)
+                self.store.set_state("wake_reason", self._scheduled_wake_reason())
+                return True
+        elif not auto_wake_enabled(self.store):
+            return self._sleep_until_wake(stop_event, wake_event, _WAIT_FOR_MESSAGE)
         if not self.store.get_state("wake_reason"):
             self.store.set_state("wake_reason", "loop start")
         return True
@@ -553,6 +663,7 @@ class MindRuntime:
                 "brave_api_key_set": bool(self.store.get_config("brave_api_key")),
                 "mind_messaging_scope": messaging_scope(self.store),
                 "mind_messaging_enabled": messaging_enabled(self.store),
+                "auto_wake": auto_wake_enabled(self.store),
                 "effective_llm": self.effective_llm(),
             },
             "uptime_seconds": round(stored + pending, 3),
@@ -994,6 +1105,7 @@ class MindManager:
             store.set_config("created_at", utcnow_iso())
             store.set_config("loop_enabled", False)
             store.set_config("llm_mode", "auto")
+            store.set_config("auto_wake", True)
             set_messaging_scope(store, "all")
             store.set_state("last_seen_message_id", 0)
             if llm_base_url:
