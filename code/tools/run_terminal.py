@@ -3,9 +3,10 @@ import os
 import secrets
 import signal
 import subprocess
+import time
 
 from clock import utcnow
-from sandbox import SandboxError
+from sandbox import SandboxError, sandbox_enabled
 
 _RUN_TERMINAL_TIMEOUT = 300
 _KILL_DRAIN_TIMEOUT = 5
@@ -22,6 +23,8 @@ _SECTION_CAP = 1_100
 _STRING_CAP = 160
 _LIST_LABEL_ONLY = 12
 _DEPTH_CAP = 6
+_TERMINAL_OUTPUT_DIR = "terminal-output"
+_TERMINAL_OUTPUT_TTL_SECONDS = 7 * 24 * 3600
 
 _RUN_TERMINAL_TOOL = {
     "type": "function",
@@ -33,8 +36,8 @@ _RUN_TERMINAL_TOOL = {
             "Chat uploads are files in /workspace/uploads. "
             "Install packages with dnf install -y or pip install. They persist across commands. "
             "Returns the exit code, stdout, and stderr. "
-            "Plain output over 32k characters is written to a file there, with a short preview. "
-            "JSON over 8k characters is written to a file there and this reply is a digest of the whole document. "
+            "Plain output over 32k characters is written to terminal-output/ in the workspace, with a short preview. "
+            "JSON over 8k characters is written there too and this reply is a digest of the whole document. "
             "Read that file for a cut field. Do not run the same command again."
         ),
         "parameters": {
@@ -61,16 +64,61 @@ def _parse_json(text: str):
         return None
 
 
+def expire_terminal_output(workdir: str, now: float | None = None) -> None:
+    """Delete files in workspace/terminal-output/ older than 7 days.
+
+    Only that subfolder is touched. A permission error or a missing folder
+    is ignored so a tool call or tick still proceeds.
+    """
+    if not workdir:
+        return
+    folder = os.path.join(workdir, _TERMINAL_OUTPUT_DIR)
+    try:
+        folder_real = os.path.realpath(folder)
+        names = os.listdir(folder)
+    except OSError:
+        return
+    cutoff = (time.time() if now is None else float(now)) - _TERMINAL_OUTPUT_TTL_SECONDS
+    for name in names:
+        if not name or name in (".", "..") or os.sep in name or "/" in name:
+            continue
+        path = os.path.join(folder, name)
+        try:
+            if os.path.dirname(os.path.realpath(path)) != folder_real:
+                continue
+            if not os.path.isfile(path):
+                continue
+            if os.path.getmtime(path) < cutoff:
+                os.remove(path)
+        except OSError:
+            continue
+
+
+def _shown_output_path(workdir: str, name: str) -> str:
+    """Path the mind should open. Container path when the sandbox is on."""
+    rel = f"{_TERMINAL_OUTPUT_DIR}/{name}"
+    if sandbox_enabled():
+        return f"/workspace/{rel}"
+    return os.path.join(os.path.abspath(workdir), _TERMINAL_OUTPUT_DIR, name)
+
+
 def _write_output(label: str, text: str, workdir: str, suffix: str) -> str:
     os.makedirs(workdir, exist_ok=True)
+    expire_terminal_output(workdir)
+    out_dir = os.path.join(workdir, _TERMINAL_OUTPUT_DIR)
+    os.makedirs(out_dir, exist_ok=True)
+    try:
+        os.chmod(out_dir, 0o777)
+    except OSError:
+        pass
     stamp = utcnow().strftime("%Y%m%dT%H%M%SZ")
     name = f"terminal-{label.lower()}-{stamp}-{secrets.token_hex(3)}.{suffix}"
-    path = os.path.join(workdir, name)
+    path = os.path.join(out_dir, name)
     with open(path, "w", encoding="utf-8") as f:
         f.write(text)
         if not text.endswith("\n"):
             f.write("\n")
-    return name
+    return _shown_output_path(workdir, name)
 
 
 def _scalar(value):

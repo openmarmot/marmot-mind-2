@@ -956,6 +956,11 @@
           </label>
         </div>
         <div class="settings-group">
+          <h3>Automatic wake</h3>
+          <p class="muted" style="margin:0">When this is on, a mind that does not schedule a wake thinks again after 5 minutes. When it is off, the mind waits for a message unless it scheduled a wake itself.</p>
+          <label class="field"><input type="checkbox" id="m-auto-wake" checked> Wake automatically if no wake is scheduled</label>
+        </div>
+        <div class="settings-group">
           <h3>Mind messaging</h3>
           <p class="muted" style="margin:0">Who this mind can see and message. Human chat is unchanged.</p>
           <div class="field">Reach
@@ -1492,6 +1497,10 @@ function fillGroupSelect(m) {
   sel.innerHTML = opts.join("");
   sel.value = currentId;
   updateMessagingHint(m);
+}
+
+function mindAutoWake(m) {
+  return !(m && m.config && m.config.auto_wake === false);
 }
 
 function mindMessagingScope(m) {
@@ -2364,6 +2373,7 @@ function fillMindDrawer(m, opts) {
     fillGroupSelect(m);
     fillMessagingScope(mindMessagingScope(m));
     updateMessagingHint(m);
+    $("m-auto-wake").checked = mindAutoWake(m);
     if (!$("m-brave").matches(":focus")) {
       $("m-brave").value = "";
       $("m-brave").placeholder = m.config.brave_api_key_set ? "Key saved — type to replace" : "optional";
@@ -2720,6 +2730,7 @@ function mindSaveBody(opts) {
     if (brave) body.brave_api_key = brave;
   }
   body.mind_messaging_scope = selectedMessagingScope();
+  body.auto_wake = Boolean($("m-auto-wake").checked);
   if (mindSaver.savedMode === "manual" && mode === "auto") body.llm_mode = "manual";
   return body;
 }
@@ -2884,6 +2895,7 @@ function mindDifferFromSaved() {
     if (String($("m-context").value || "").trim() !== savedContext) return true;
   }
   if (mindMessagingScope(m) !== selectedMessagingScope()) return true;
+  if (mindAutoWake(m) !== Boolean($("m-auto-wake").checked)) return true;
   return Boolean($("m-brave").value.trim());
 }
 
@@ -3329,6 +3341,10 @@ document.querySelectorAll('input[name="m-messaging-scope"]').forEach((el) => {
     mindSaver.dirty = true;
     flushMindSave({ force: true }).catch((err) => setSaveStatus("m-save-status", err.message, "error"));
   });
+});
+$("m-auto-wake").addEventListener("change", () => {
+  mindSaver.dirty = true;
+  flushMindSave({ force: true }).catch((err) => setSaveStatus("m-save-status", err.message, "error"));
 });
 $("open-inbox").addEventListener("click", () => {
   state.inboxOpen = !state.inboxOpen;

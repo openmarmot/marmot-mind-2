@@ -26,6 +26,7 @@ from personality import (
 )
 from mind_mail import arriving_mind_mail_note, inbox_prompt_block
 from sandbox import configured_sandbox, sandbox_enabled
+from storage import auto_wake_enabled
 from tools import (
     canonicalize_tool_name,
     execute_tool,
@@ -332,6 +333,13 @@ def _ensure_wake_plan(store, planned: bool, llm_ok: bool) -> None:
         # An early wake (human or mind mail) should not erase a later plan
         # the mind already set. The status line names that earlier plan.
         log("🧠 no plan_next_wake — keeping the wake already scheduled")
+        return
+    if llm_ok and not auto_wake_enabled(store):
+        # Successful tick, no future plan, automatic wake off: wait for a
+        # human or mind message. Failed ticks still fall back so they retry.
+        store.set_state("next_wake_after", None)
+        store.set_state("next_wake_reason", None)
+        log("🧠 no plan_next_wake — waiting for a message")
         return
     secs = _FALLBACK_WAKE_SECONDS
     store.set_state("next_wake_after", after_seconds_iso(secs))

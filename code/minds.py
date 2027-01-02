@@ -11,7 +11,7 @@ import threading
 import time
 
 from agent import log, reset_log_name, run_think_loop, set_log_name
-from clock import seconds_until, utcnow_iso
+from clock import after_seconds_iso, format_local, seconds_until, utcnow_iso
 from groups import group_id_for
 from llm_auto import (
     NO_HEALTHY_PROVIDER,
@@ -36,10 +36,14 @@ from mind_mail import (
 )
 from personality import next_reflection_at
 from sandbox import SandboxError, configured_sandbox, sandbox_enabled
-from storage import MindStore, list_usernames, safe_filename
+from storage import MindStore, auto_wake_enabled, list_usernames, safe_filename
+from tools.run_terminal import expire_terminal_output
 
 _MAX_SLEEP_SECONDS = 24 * 3600
 _DEFAULT_SLEEP_SECONDS = 300.0
+# No healthy Auto provider: wait 30s, then double, capped at 10 minutes.
+_PROVIDER_BACKOFF_START = 30.0
+_PROVIDER_BACKOFF_CAP = 600.0
 # Early mind-to-mind wakes only interrupt a sleep longer than this.
 _MIND_WAKE_HORIZON_SECONDS = 300.0
 # Per sender→recipient pair: at most this many early wakes in the window.
@@ -75,17 +79,54 @@ def _personality_history(store: MindStore) -> list:
     return out
 
 
-def _seconds_until_wake(store: MindStore) -> float:
-    """Seconds until next_wake_after. Overdue → 0. Missing → 5 min. Cap 24h."""
+def _seconds_until_wake(store: MindStore) -> float | None:
+    """Seconds until next_wake_after. Overdue → 0. Missing → 5 min. Cap 24h.
+
+    None means wait until a human or mind message: automatic wake is off and
+    there is no valid future scheduled wake.
+    """
     nw = store.get_state("next_wake_after")
-    if not nw:
+    delta = seconds_until(nw) if nw else None
+    if delta is not None and delta > 0:
+        return min(float(_MAX_SLEEP_SECONDS), delta)
+    if not auto_wake_enabled(store):
+        return None
+    if not nw or delta is None:
         return _DEFAULT_SLEEP_SECONDS
-    delta = seconds_until(nw)
-    if delta is None:
-        return _DEFAULT_SLEEP_SECONDS
-    if delta <= 0:
-        return 0.0
-    return min(float(_MAX_SLEEP_SECONDS), delta)
+    return 0.0
+
+
+def _next_provider_backoff_seconds(store: MindStore) -> float:
+    """30s, then double on each consecutive miss, capped at 10 minutes."""
+    prev = store.get_state("provider_backoff_seconds")
+    try:
+        prev_n = float(prev) if prev is not None else 0.0
+    except (TypeError, ValueError):
+        prev_n = 0.0
+    if prev_n < _PROVIDER_BACKOFF_START:
+        delay = _PROVIDER_BACKOFF_START
+    else:
+        delay = min(_PROVIDER_BACKOFF_CAP, prev_n * 2.0)
+    store.set_state("provider_backoff_seconds", delay)
+    return delay
+
+
+def _reset_provider_backoff(store: MindStore) -> None:
+    if store.get_state("provider_backoff_seconds") is not None:
+        store.set_state("provider_backoff_seconds", None)
+
+
+def _schedule_provider_backoff(store: MindStore) -> float:
+    delay = _next_provider_backoff_seconds(store)
+    when = after_seconds_iso(delay)
+    store.set_state("next_wake_after", when)
+    store.set_state("next_wake_reason", "waiting for a healthy Auto provider")
+    when_local = format_local(when) or when
+    store.add_activity(
+        "loop",
+        f"Waiting for a healthy Auto provider. Retrying at {when_local}.",
+    )
+    return delay
 
 
 def _provision_container(store: MindStore) -> None:
@@ -234,7 +275,7 @@ class MindRuntime:
         if self.thinking or self.tick_lock.locked():
             return {"woke": False, "wake_detail": "already thinking"}
         remaining = _seconds_until_wake(self.store)
-        if remaining <= _MIND_WAKE_HORIZON_SECONDS:
+        if remaining is not None and remaining <= _MIND_WAKE_HORIZON_SECONDS:
             return {"woke": False, "wake_detail": "already waking within 5 minutes"}
         with self.state_lock:
             if self.thinking or self.tick_lock.locked():
@@ -292,8 +333,8 @@ class MindRuntime:
                     status = f"llm_failed: {NO_HEALTHY_PROVIDER}"
                     self.store.set_state("last_loop_status", status)
                     self.store.set_state("last_loop_at", utcnow_iso())
-                    self.store.add_activity("loop", "No healthy Auto provider.")
-                    log(f"🧠 {status}")
+                    delay = _schedule_provider_backoff(self.store)
+                    log(f"🧠 {status} — retrying in {int(delay)}s")
                     return status
                 llm_resolver = self.resolve_call_llm
             else:
@@ -317,6 +358,10 @@ class MindRuntime:
         wake_event: threading.Event | None = None,
     ) -> tuple[str, bool]:
         """One think cycle. Returns (status, should_think_again)."""
+        try:
+            expire_terminal_output(self.store.workspace_dir)
+        except Exception:
+            pass
         with self.tick_lock:
             if reason:
                 self.store.set_state("wake_reason", reason)
@@ -331,6 +376,7 @@ class MindRuntime:
         failed = "llm_failed" in (status or "")
         if not failed:
             self.suppress_until_id = 0
+            _reset_provider_backoff(self.store)
         unseen = self._unseen_human()
         unread_mail = self.store.unread_mind_message_count() > 0
         if unseen and not failed:
@@ -371,15 +417,20 @@ class MindRuntime:
         self,
         stop_event: threading.Event,
         wake_event: threading.Event,
-        sleep_secs: float,
+        sleep_secs: float | None,
     ) -> bool:
         """Sleep until the next tick. Returns False if the loop should stop.
 
         Does not clear wake_event before waiting, so a human message that
         arrived during the startup settle still interrupts this sleep.
+        A None sleep waits until a human or mind message, with no timer.
         """
-        log(f"🧠 sleeping ~{int(sleep_secs)}s (a new message wakes immediately)")
-        woke = wake_event.wait(timeout=sleep_secs)
+        if sleep_secs is None:
+            log("🧠 sleeping until a message (a new message wakes immediately)")
+            woke = wake_event.wait()
+        else:
+            log(f"🧠 sleeping ~{int(sleep_secs)}s (a new message wakes immediately)")
+            woke = wake_event.wait(timeout=sleep_secs)
         wake_event.clear()
         if stop_event.is_set():
             return False
@@ -403,7 +454,8 @@ class MindRuntime:
 
         An unread human message ticks immediately. A future next_wake_after
         sleeps out the rest of that delay. An overdue wake ticks now. A mind
-        with no usable next_wake_after ticks now as a loop start.
+        with no usable next_wake_after ticks now as a loop start, unless
+        automatic wake is off, in which case it waits for a message.
         """
         last_seen = int(self.store.get_state("last_seen_message_id") or 0)
         if self.store.count_human_after(last_seen) > 0:
@@ -421,6 +473,8 @@ class MindRuntime:
                 return self._sleep_until_wake(stop_event, wake_event, sleep_secs)
             self.store.set_state("wake_reason", self._scheduled_wake_reason())
             return True
+        if not auto_wake_enabled(self.store):
+            return self._sleep_until_wake(stop_event, wake_event, None)
         if not self.store.get_state("wake_reason"):
             self.store.set_state("wake_reason", "loop start")
         return True
@@ -553,6 +607,7 @@ class MindRuntime:
                 "brave_api_key_set": bool(self.store.get_config("brave_api_key")),
                 "mind_messaging_scope": messaging_scope(self.store),
                 "mind_messaging_enabled": messaging_enabled(self.store),
+                "auto_wake": auto_wake_enabled(self.store),
                 "effective_llm": self.effective_llm(),
             },
             "uptime_seconds": round(stored + pending, 3),
@@ -904,7 +959,7 @@ class MindManager:
         if dest.thinking or dest.tick_lock.locked():
             return {"woke": False, "wake_detail": "already thinking"}
         remaining = _seconds_until_wake(dest.store)
-        if remaining <= _MIND_WAKE_HORIZON_SECONDS:
+        if remaining is not None and remaining <= _MIND_WAKE_HORIZON_SECONDS:
             return {"woke": False, "wake_detail": "already waking within 5 minutes"}
         limited = self._wake_rate_limited(sender, dest.username)
         if limited:
@@ -994,6 +1049,7 @@ class MindManager:
             store.set_config("created_at", utcnow_iso())
             store.set_config("loop_enabled", False)
             store.set_config("llm_mode", "auto")
+            store.set_config("auto_wake", True)
             set_messaging_scope(store, "all")
             store.set_state("last_seen_message_id", 0)
             if llm_base_url:

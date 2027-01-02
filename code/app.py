@@ -689,6 +689,11 @@ def create_app(
                 if not isinstance(flag, bool):
                     raise ValueError("mind_messaging_enabled must be true or false")
                 set_messaging_scope(rt.store, "all" if flag else "none")
+            if "auto_wake" in body:
+                flag = body.get("auto_wake")
+                if not isinstance(flag, bool):
+                    raise ValueError("auto_wake must be true or false")
+                rt.store.set_config("auto_wake", flag)
         except ValueError as e:
             return jsonify({"error": str(e)}), 400
         return jsonify({"ok": True, "mind": _mind_with_group(rt)})
@@ -917,7 +922,7 @@ def create_app(
 
 class QuietRequestHandler(WSGIRequestHandler):
     def log_request(self, code="-", size="-"):
-        path = self.path.split("?", 1)[0]
+        path = (getattr(self, "path", None) or "").split("?", 1)[0]
         if "/files/" in path:
             return
         if path in ("/api/minds", "/api/groups", "/health") and str(code).startswith("2"):

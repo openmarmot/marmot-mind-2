@@ -1,9 +1,27 @@
 import json
+import os
 import tempfile
 import unittest
+from unittest import mock
 
 from tools.context import ToolContext
-from tools.run_terminal import _present_stream, digest_json, execute_run_terminal
+from tools.run_terminal import (
+    _present_stream,
+    digest_json,
+    execute_run_terminal,
+    expire_terminal_output,
+)
+
+
+def _spill_files(workdir):
+    folder = os.path.join(workdir, "terminal-output")
+    if not os.path.isdir(folder):
+        return []
+    return sorted(
+        os.path.join(folder, name)
+        for name in os.listdir(folder)
+        if os.path.isfile(os.path.join(folder, name))
+    )
 
 
 class DigestTests(unittest.TestCase):
@@ -87,10 +105,16 @@ class PresentStreamTests(unittest.TestCase):
         self.assertIn("Do not run the same command again.", shown)
         self.assertIn("/api/r29", shown)
         self.assertNotIn("z" * 80, shown)
-        name = shown.split("saved to ", 1)[1].split(".", 1)[0] + ".json"
-        with open(f"{tmp.name}/{name}", encoding="utf-8") as f:
+        files = _spill_files(tmp.name)
+        self.assertEqual(len(files), 1)
+        self.assertTrue(files[0].endswith(".json"))
+        self.assertIn("terminal-output", shown)
+        with open(files[0], encoding="utf-8") as f:
             saved = f.read()
         self.assertEqual(json.loads(saved), payload)
+        self.assertFalse(
+            any(name.startswith("terminal-") for name in os.listdir(tmp.name) if name != "terminal-output")
+        )
 
     def test_large_plain_text_is_a_preview_plus_a_file(self):
         tmp = tempfile.TemporaryDirectory()
@@ -98,9 +122,11 @@ class PresentStreamTests(unittest.TestCase):
         raw = "line\n" * 8000
         shown = _present_stream("STDOUT", raw, tmp.name)
         self.assertIn("saved to", shown)
+        self.assertIn("terminal-output", shown)
         self.assertIn("Do not run the same command again", shown)
         self.assertNotIn("characters of JSON", shown)
         self.assertLess(len(shown), 4000)
+        self.assertEqual(len(_spill_files(tmp.name)), 1)
 
     def test_a_command_that_prints_large_json_comes_back_as_a_digest(self):
         tmp = tempfile.TemporaryDirectory()
@@ -120,3 +146,75 @@ class PresentStreamTests(unittest.TestCase):
         self.assertIn("characters of JSON", shown)
         self.assertIn("/api/r29", shown)
         self.assertNotIn("q" * 80, shown)
+        self.assertEqual(len(_spill_files(tmp.name)), 1)
+
+
+class TerminalOutputExpiryTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.now = 1_800_000_000.0
+
+    def _write(self, path, age_seconds, body="x"):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(body)
+        stamp = self.now - age_seconds
+        os.utime(path, (stamp, stamp))
+
+    def test_seven_day_expiry_deletes_only_old_files_in_terminal_output(self):
+        old = os.path.join(self.tmp.name, "terminal-output", "terminal-stdout-old.txt")
+        recent = os.path.join(self.tmp.name, "terminal-output", "terminal-stdout-new.txt")
+        nested = os.path.join(self.tmp.name, "terminal-output", "nested", "keep.txt")
+        top_level = os.path.join(self.tmp.name, "terminal-stdout-legacy.txt")
+        other = os.path.join(self.tmp.name, "notes.txt")
+        uploads = os.path.join(self.tmp.name, "uploads", "photo.jpg")
+        week = 7 * 24 * 3600
+        self._write(old, week + 60, "old")
+        self._write(recent, week - 60, "new")
+        self._write(nested, week + 60, "nested")
+        self._write(top_level, week + 60, "legacy")
+        self._write(other, week + 60, "notes")
+        self._write(uploads, week + 60, "img")
+
+        expire_terminal_output(self.tmp.name, now=self.now)
+
+        self.assertFalse(os.path.exists(old))
+        self.assertTrue(os.path.isfile(recent))
+        self.assertTrue(os.path.isfile(nested))
+        self.assertTrue(os.path.isfile(top_level))
+        self.assertTrue(os.path.isfile(other))
+        self.assertTrue(os.path.isfile(uploads))
+
+    def test_writing_a_spill_expires_old_files_and_keeps_other_workspace_files(self):
+        old = os.path.join(self.tmp.name, "terminal-output", "terminal-stdout-old.txt")
+        keeper = os.path.join(self.tmp.name, "keep-me.txt")
+        legacy = os.path.join(self.tmp.name, "terminal-stderr-old.txt")
+        week = 7 * 24 * 3600
+        self._write(old, week + 120, "old")
+        self._write(keeper, week + 120, "keep")
+        self._write(legacy, week + 120, "legacy")
+        raw = "line\n" * 8000
+        with mock.patch("tools.run_terminal.time.time", return_value=self.now):
+            shown = _present_stream("STDOUT", raw, self.tmp.name)
+        self.assertIn("saved to", shown)
+        self.assertFalse(os.path.exists(old))
+        self.assertTrue(os.path.isfile(keeper))
+        self.assertTrue(os.path.isfile(legacy))
+        self.assertEqual(len(_spill_files(self.tmp.name)), 1)
+
+    def test_sandbox_reply_names_the_container_path(self):
+        raw = "line\n" * 8000
+        with mock.patch.dict(os.environ, {"MARMOT_SANDBOX": "on"}):
+            shown = _present_stream("STDOUT", raw, self.tmp.name)
+        files = _spill_files(self.tmp.name)
+        self.assertEqual(len(files), 1)
+        name = os.path.basename(files[0])
+        self.assertIn(f"/workspace/terminal-output/{name}", shown)
+
+    def test_cleanup_permission_error_does_not_break_the_write(self):
+        raw = "line\n" * 8000
+        with mock.patch("tools.run_terminal.os.listdir", side_effect=PermissionError("denied")):
+            shown = _present_stream("STDOUT", raw, self.tmp.name)
+        self.assertIn("saved to", shown)
+        self.assertEqual(len(_spill_files(self.tmp.name)), 1)
