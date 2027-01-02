@@ -2,10 +2,12 @@ import json
 import os
 import secrets
 import signal
+import stat
 import subprocess
+import time
 
 from clock import utcnow
-from sandbox import SandboxError
+from sandbox import SandboxError, sandbox_enabled
 
 _RUN_TERMINAL_TIMEOUT = 300
 _KILL_DRAIN_TIMEOUT = 5
@@ -22,6 +24,8 @@ _SECTION_CAP = 1_100
 _STRING_CAP = 160
 _LIST_LABEL_ONLY = 12
 _DEPTH_CAP = 6
+_TERMINAL_OUTPUT_DIR = "terminal-output"
+_TERMINAL_OUTPUT_TTL_SECONDS = 7 * 24 * 3600
 
 _RUN_TERMINAL_TOOL = {
     "type": "function",
@@ -33,8 +37,8 @@ _RUN_TERMINAL_TOOL = {
             "Chat uploads are files in /workspace/uploads. "
             "Install packages with dnf install -y or pip install. They persist across commands. "
             "Returns the exit code, stdout, and stderr. "
-            "Plain output over 32k characters is written to a file there, with a short preview. "
-            "JSON over 8k characters is written to a file there and this reply is a digest of the whole document. "
+            "Plain output over 32k characters is written to terminal-output/ in the workspace, with a short preview. "
+            "JSON over 8k characters is written there too and this reply is a digest of the whole document. "
             "Read that file for a cut field. Do not run the same command again."
         ),
         "parameters": {
@@ -61,16 +65,99 @@ def _parse_json(text: str):
         return None
 
 
-def _write_output(label: str, text: str, workdir: str, suffix: str) -> str:
+def _open_terminal_output_dir(workdir: str, *, create: bool) -> int | None:
+    """Open workspace/terminal-output without following a symlink.
+
+    Returns a directory fd, or None when the path is missing, not a real
+    directory, or cannot be opened safely.
+    """
+    if not workdir:
+        return None
+    path = os.path.join(workdir, _TERMINAL_OUTPUT_DIR)
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        if not create:
+            return None
+        try:
+            os.mkdir(path, 0o777)
+        except FileExistsError:
+            pass
+        except OSError:
+            return None
+        try:
+            info = os.lstat(path)
+        except OSError:
+            return None
+    except OSError:
+        return None
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        return None
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    try:
+        return os.open(path, flags)
+    except OSError:
+        return None
+
+
+def expire_terminal_output(workdir: str, now: float | None = None) -> None:
+    """Delete files in workspace/terminal-output/ older than 7 days.
+
+    Only that subfolder is touched. A symlink, a permission error, or a
+    missing folder is ignored so a tool call or tick still proceeds.
+    """
+    fd = _open_terminal_output_dir(workdir, create=False)
+    if fd is None:
+        return
+    cutoff = (time.time() if now is None else float(now)) - _TERMINAL_OUTPUT_TTL_SECONDS
+    try:
+        with os.scandir(fd) as entries:
+            for entry in entries:
+                try:
+                    if entry.is_symlink() or not entry.is_file(follow_symlinks=False):
+                        continue
+                    if entry.stat(follow_symlinks=False).st_mtime < cutoff:
+                        os.unlink(entry.name, dir_fd=fd)
+                except OSError:
+                    continue
+    except OSError:
+        return
+    finally:
+        os.close(fd)
+
+
+def _shown_output_path(workdir: str, name: str) -> str:
+    """Path the mind should open. Container path when the sandbox is on."""
+    rel = f"{_TERMINAL_OUTPUT_DIR}/{name}"
+    if sandbox_enabled():
+        return f"/workspace/{rel}"
+    return os.path.join(os.path.abspath(workdir), _TERMINAL_OUTPUT_DIR, name)
+
+
+def _write_output(label: str, text: str, workdir: str, suffix: str) -> str | None:
     os.makedirs(workdir, exist_ok=True)
-    stamp = utcnow().strftime("%Y%m%dT%H%M%SZ")
-    name = f"terminal-{label.lower()}-{stamp}-{secrets.token_hex(3)}.{suffix}"
-    path = os.path.join(workdir, name)
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(text)
-        if not text.endswith("\n"):
-            f.write("\n")
-    return name
+    expire_terminal_output(workdir)
+    fd = _open_terminal_output_dir(workdir, create=True)
+    if fd is None:
+        return None
+    try:
+        try:
+            os.fchmod(fd, 0o777)
+        except OSError:
+            pass
+        stamp = utcnow().strftime("%Y%m%dT%H%M%SZ")
+        name = f"terminal-{label.lower()}-{stamp}-{secrets.token_hex(3)}.{suffix}"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+        file_fd = os.open(name, flags, 0o644, dir_fd=fd)
+        with os.fdopen(file_fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            if not text.endswith("\n"):
+                handle.write("\n")
+        return _shown_output_path(workdir, name)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
 
 
 def _scalar(value):
@@ -305,21 +392,32 @@ def _present_stream(label: str, text: str, workdir: str) -> str:
         return ""
     parsed = _parse_json(text)
     if parsed is not None and len(text) > _JSON_INLINE:
-        name = _write_output(label, text, workdir, "json")
+        shown = _write_output(label, text, workdir, "json")
         digest = digest_json(parsed)
+        if not shown:
+            return (
+                f"{label} is {len(text)} characters of JSON and could not be saved. "
+                "The digest below is the whole document.\n"
+                f"{digest}"
+            )
         return (
-            f"{label} is {len(text)} characters of JSON, saved to {name}. "
+            f"{label} is {len(text)} characters of JSON, saved to {shown}. "
             "The digest below is the whole document. "
-            f"Read {name} only for a field this digest cut. "
+            f"Read {shown} only for a field this digest cut. "
             "Do not run the same command again.\n"
             f"{digest}"
         )
     if len(text) <= _INLINE_LIMIT:
         return f"{label}:\n{text}"
-    name = _write_output(label, text, workdir, "txt")
+    shown = _write_output(label, text, workdir, "txt")
     preview = text[:_PREVIEW]
+    if not shown:
+        return (
+            f"{label} is {len(text)} characters and could not be saved. "
+            f"First {_PREVIEW} characters:\n{preview}"
+        )
     return (
-        f"{label} is {len(text)} characters — saved to {name}. "
+        f"{label} is {len(text)} characters — saved to {shown}. "
         "Read that file. Do not run the same command again to see the rest. "
         f"First {_PREVIEW} characters:\n{preview}"
     )

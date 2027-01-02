@@ -10,7 +10,20 @@ import shutil
 import threading
 import time
 
-from agent import log, reset_log_name, run_think_loop, set_log_name
+from agent import (
+    apply_auto_wake_setting,
+    clear_consumed_wake_slots,
+    clear_harness_retry_wake,
+    log,
+    note_due_wake_slots,
+    reset_failure_backoff,
+    reset_log_name,
+    run_think_loop,
+    schedule_failure_backoff,
+    set_log_name,
+    set_retry_wake,
+    sync_effective_wake,
+)
 from clock import seconds_until, utcnow_iso
 from groups import group_id_for
 from llm_auto import (
@@ -36,7 +49,8 @@ from mind_mail import (
 )
 from personality import next_reflection_at
 from sandbox import SandboxError, configured_sandbox, sandbox_enabled
-from storage import MindStore, list_usernames, safe_filename
+from storage import MindStore, auto_wake_enabled, list_usernames, safe_filename
+from tools.run_terminal import expire_terminal_output
 
 _MAX_SLEEP_SECONDS = 24 * 3600
 _DEFAULT_SLEEP_SECONDS = 300.0
@@ -75,17 +89,72 @@ def _personality_history(store: MindStore) -> list:
     return out
 
 
-def _seconds_until_wake(store: MindStore) -> float:
-    """Seconds until next_wake_after. Overdue → 0. Missing → 5 min. Cap 24h."""
-    nw = store.get_state("next_wake_after")
-    if not nw:
-        return _DEFAULT_SLEEP_SECONDS
-    delta = seconds_until(nw)
-    if delta is None:
-        return _DEFAULT_SLEEP_SECONDS
-    if delta <= 0:
+def _seconds_until_wake(store: MindStore) -> float | None:
+    """Seconds until next_wake_after. Overdue → 0. Missing → 5 min. Cap 24h.
+
+    None means wait until a human or mind message: automatic wake is off and
+    there is no valid future scheduled wake.
+    """
+    from agent import adopt_legacy_wake, sync_effective_wake
+    raw = store.get_state("next_wake_after")
+    raw_delta = seconds_until(raw) if raw else None
+    slotted = (
+        store.get_state("planned_wake_after")
+        or store.get_state("retry_wake_after")
+        or store.get_state("auto_wake_after")
+    )
+    if raw_delta is not None and raw_delta <= 0 and not slotted:
         return 0.0
-    return min(float(_MAX_SLEEP_SECONDS), delta)
+    adopt_legacy_wake(store)
+    sync_effective_wake(store)
+    nw = store.get_state("next_wake_after")
+    delta = seconds_until(nw) if nw else None
+    if delta is not None and delta > 0:
+        return min(float(_MAX_SLEEP_SECONDS), delta)
+    if delta is not None and delta <= 0:
+        # A slot that is due and still stored has not been consumed yet.
+        return 0.0
+    if not auto_wake_enabled(store):
+        return None
+    if not nw or delta is None:
+        return _DEFAULT_SLEEP_SECONDS
+    return 0.0
+
+
+def _schedule_provider_backoff(store: MindStore) -> float:
+    return schedule_failure_backoff(
+        store,
+        "waiting for a healthy Auto provider",
+        activity="Waiting for a healthy Auto provider.",
+    )
+
+
+def _failed_tick_retry_seconds(store: MindStore) -> float:
+    """How long to wait before retrying an unread human message after a failed tick.
+
+    The stored next wake is updated to that same delay, while an explicit plan
+    stays in planned_wake_after.
+    """
+    status = store.get_state("last_loop_status") or ""
+    provider_down = "no healthy auto provider" in status
+    if provider_down or not auto_wake_enabled(store):
+        prev = store.get_state("provider_backoff_seconds")
+        try:
+            delay = float(prev) if prev is not None else 30.0
+        except (TypeError, ValueError):
+            delay = 30.0
+        delay = max(30.0, delay)
+        if not store.get_state("retry_wake_after"):
+            reason = "waiting for a healthy Auto provider" if provider_down else "retry after failed call"
+            set_retry_wake(store, delay, reason)
+    else:
+        delay = 30.0
+        set_retry_wake(store, delay, "retry after failed tick")
+    sync_effective_wake(store)
+    effective = seconds_until(store.get_state("next_wake_after"))
+    if effective is not None and 0 < effective < delay:
+        return float(effective)
+    return delay
 
 
 def _provision_container(store: MindStore) -> None:
@@ -124,7 +193,9 @@ class MindRuntime:
         self.system_prompt = system_prompt
         self.settings_getter = settings_getter
         self.loop_stop = threading.Event()
-        self.loop_wake = threading.Event()
+        self.loop_refresh = threading.Event()
+        self.loop_gate = threading.Event()
+        self.loop_wake = self._bind_wake_event(threading.Event())
         self.tick_lock = threading.Lock()
         self.loop_lock = threading.Lock()
         self.state_lock = threading.Lock()
@@ -135,6 +206,18 @@ class MindRuntime:
         self.manager = None
         self._session_mark = time.monotonic()
         self._uptime_mark = time.monotonic()
+
+    def _bind_wake_event(self, event: threading.Event) -> threading.Event:
+        """Wake the sleep gate whenever the message wake event is set."""
+        gate = self.loop_gate
+        original = event.set
+
+        def set_and_gate():
+            original()
+            gate.set()
+
+        event.set = set_and_gate
+        return event
 
     @property
     def username(self) -> str:
@@ -234,7 +317,7 @@ class MindRuntime:
         if self.thinking or self.tick_lock.locked():
             return {"woke": False, "wake_detail": "already thinking"}
         remaining = _seconds_until_wake(self.store)
-        if remaining <= _MIND_WAKE_HORIZON_SECONDS:
+        if remaining is not None and remaining <= _MIND_WAKE_HORIZON_SECONDS:
             return {"woke": False, "wake_detail": "already waking within 5 minutes"}
         with self.state_lock:
             if self.thinking or self.tick_lock.locked():
@@ -292,8 +375,8 @@ class MindRuntime:
                     status = f"llm_failed: {NO_HEALTHY_PROVIDER}"
                     self.store.set_state("last_loop_status", status)
                     self.store.set_state("last_loop_at", utcnow_iso())
-                    self.store.add_activity("loop", "No healthy Auto provider.")
-                    log(f"🧠 {status}")
+                    delay = _schedule_provider_backoff(self.store)
+                    log(f"🧠 {status} — retrying in {int(delay)}s")
                     return status
                 llm_resolver = self.resolve_call_llm
             else:
@@ -317,6 +400,11 @@ class MindRuntime:
         wake_event: threading.Event | None = None,
     ) -> tuple[str, bool]:
         """One think cycle. Returns (status, should_think_again)."""
+        try:
+            expire_terminal_output(self.store.workspace_dir)
+        except Exception:
+            pass
+        note_due_wake_slots(self.store)
         with self.tick_lock:
             if reason:
                 self.store.set_state("wake_reason", reason)
@@ -329,8 +417,12 @@ class MindRuntime:
         with self.state_lock:
             (wake_event or self.loop_wake).clear()
         failed = "llm_failed" in (status or "")
+        clear_consumed_wake_slots(self.store)
         if not failed:
             self.suppress_until_id = 0
+            reset_failure_backoff(self.store)
+            clear_harness_retry_wake(self.store)
+            self._finish_success_wake()
         unseen = self._unseen_human()
         unread_mail = self.store.unread_mind_message_count() > 0
         if unseen and not failed:
@@ -345,6 +437,38 @@ class MindRuntime:
             return status, False
         self.suppress_until_id = 0
         return status, False
+
+    def _finish_success_wake(self) -> None:
+        """After a successful tick, replace a consumed wake with the normal next wake."""
+        from agent import (
+            adopt_legacy_wake,
+            clear_auto_wake_slot,
+            set_auto_wake_slot,
+            sync_effective_wake,
+        )
+        adopt_legacy_wake(self.store)
+        planned = self.store.get_state("planned_wake_after")
+        if planned and seconds_until(planned) is not None:
+            clear_auto_wake_slot(self.store)
+            sync_effective_wake(self.store)
+            return
+        retry = self.store.get_state("retry_wake_after")
+        if retry and (seconds_until(retry) or 0) > 0:
+            sync_effective_wake(self.store)
+            return
+        auto_at = self.store.get_state("auto_wake_after")
+        if auto_at and (seconds_until(auto_at) or 0) > 0:
+            sync_effective_wake(self.store)
+            return
+        if not auto_wake_enabled(self.store):
+            clear_auto_wake_slot(self.store)
+            sync_effective_wake(self.store)
+            return
+        set_auto_wake_slot(
+            self.store,
+            300,
+            "fallback 300s (model did not call plan_next_wake)",
+        )
 
     def _unread_mail_sender(self) -> str:
         unread = self.store.unread_incoming_mind_messages(1)
@@ -371,28 +495,56 @@ class MindRuntime:
         self,
         stop_event: threading.Event,
         wake_event: threading.Event,
-        sleep_secs: float,
+        sleep_secs: float | None,
     ) -> bool:
         """Sleep until the next tick. Returns False if the loop should stop.
 
         Does not clear wake_event before waiting, so a human message that
         arrived during the startup settle still interrupts this sleep.
+        A None sleep waits until a human or mind message, with no timer.
         """
-        log(f"🧠 sleeping ~{int(sleep_secs)}s (a new message wakes immediately)")
-        woke = wake_event.wait(timeout=sleep_secs)
-        wake_event.clear()
-        if stop_event.is_set():
-            return False
-        if woke:
-            reason = (self.store.get_state("wake_reason") or "").strip()
-            if reason:
-                log(f"🧠 woken early by {reason}")
+        while True:
+            sleep_secs = _seconds_until_wake(self.store)
+            if sleep_secs is None:
+                log("🧠 sleeping until a message (a new message wakes immediately)")
             else:
-                log("🧠 woken early")
-                self.store.set_state("wake_reason", "interrupted")
-        else:
-            self.store.set_state("wake_reason", self._scheduled_wake_reason())
-        return True
+                log(f"🧠 sleeping ~{int(sleep_secs)}s (a new message wakes immediately)")
+            self.loop_gate.clear()
+            if wake_event.is_set():
+                woke = True
+            elif self.loop_refresh.is_set():
+                woke = False
+            elif sleep_secs is None:
+                self.loop_gate.wait()
+                woke = wake_event.is_set()
+            else:
+                self.loop_gate.wait(timeout=sleep_secs)
+                woke = wake_event.is_set()
+            if stop_event.is_set():
+                wake_event.clear()
+                return False
+            if self.loop_refresh.is_set() and not wake_event.is_set():
+                self.loop_refresh.clear()
+                self.loop_gate.clear()
+                sleep_secs = _seconds_until_wake(self.store)
+                continue
+            wake_event.clear()
+            if woke:
+                reason = (self.store.get_state("wake_reason") or "").strip()
+                if reason:
+                    log(f"🧠 woken early by {reason}")
+                else:
+                    log("🧠 woken early")
+                    self.store.set_state("wake_reason", "interrupted")
+            else:
+                self.store.set_state("wake_reason", self._scheduled_wake_reason())
+            return True
+
+    def note_auto_wake_changed(self) -> None:
+        """Recompute sleep after an automatic-wake change. Does not tick."""
+        if self.loop_running and not self.thinking:
+            self.loop_refresh.set()
+            self.loop_gate.set()
 
     def _prepare_startup_wake(
         self,
@@ -403,7 +555,8 @@ class MindRuntime:
 
         An unread human message ticks immediately. A future next_wake_after
         sleeps out the rest of that delay. An overdue wake ticks now. A mind
-        with no usable next_wake_after ticks now as a loop start.
+        with no usable next_wake_after ticks now as a loop start, unless
+        automatic wake is off, in which case it waits for a message.
         """
         last_seen = int(self.store.get_state("last_seen_message_id") or 0)
         if self.store.count_human_after(last_seen) > 0:
@@ -413,6 +566,14 @@ class MindRuntime:
             sender = self._unread_mail_sender()
             self.store.set_state("wake_reason", f"message from mind {sender}")
             return True
+        from agent import adopt_legacy_wake
+        raw = self.store.get_state("next_wake_after")
+        raw_delta = seconds_until(raw) if raw else None
+        if raw_delta is not None and raw_delta <= 0 and not self.store.get_state("retry_wake_after"):
+            self.store.set_state("wake_reason", self._scheduled_wake_reason())
+            return True
+        adopt_legacy_wake(self.store)
+        sync_effective_wake(self.store)
         nw = self.store.get_state("next_wake_after")
         delta = seconds_until(nw) if nw else None
         if delta is not None:
@@ -421,6 +582,8 @@ class MindRuntime:
                 return self._sleep_until_wake(stop_event, wake_event, sleep_secs)
             self.store.set_state("wake_reason", self._scheduled_wake_reason())
             return True
+        if not auto_wake_enabled(self.store):
+            return self._sleep_until_wake(stop_event, wake_event, None)
         if not self.store.get_state("wake_reason"):
             self.store.set_state("wake_reason", "loop start")
         return True
@@ -456,9 +619,9 @@ class MindRuntime:
                     continue
                 last_seen_now = int(self.store.get_state("last_seen_message_id") or 0)
                 if self.suppress_until_id > last_seen_now and not stop_event.is_set():
-                    log("🧠 unread message after a failed tick — retrying in 30s")
-                    self.store.set_state("next_wake_reason", "retry after failed tick")
-                    wake_event.wait(timeout=30)
+                    delay = _failed_tick_retry_seconds(self.store)
+                    log(f"🧠 unread message after a failed tick — retrying in {int(delay)}s")
+                    wake_event.wait(timeout=delay)
                     wake_event.clear()
                     self.suppress_until_id = 0
                     if not stop_event.is_set():
@@ -493,7 +656,9 @@ class MindRuntime:
                 self._session_mark = now
                 self._uptime_mark = now
                 self.loop_stop = stop_event
-                self.loop_wake = wake_event
+                self.loop_gate = threading.Event()
+                self.loop_refresh = threading.Event()
+                self.loop_wake = self._bind_wake_event(wake_event)
                 self.loop_running = True
                 self.suppress_until_id = 0
             self.store.set_state("running_since", utcnow_iso())
@@ -553,6 +718,7 @@ class MindRuntime:
                 "brave_api_key_set": bool(self.store.get_config("brave_api_key")),
                 "mind_messaging_scope": messaging_scope(self.store),
                 "mind_messaging_enabled": messaging_enabled(self.store),
+                "auto_wake": auto_wake_enabled(self.store),
                 "effective_llm": self.effective_llm(),
             },
             "uptime_seconds": round(stored + pending, 3),
@@ -904,7 +1070,7 @@ class MindManager:
         if dest.thinking or dest.tick_lock.locked():
             return {"woke": False, "wake_detail": "already thinking"}
         remaining = _seconds_until_wake(dest.store)
-        if remaining <= _MIND_WAKE_HORIZON_SECONDS:
+        if remaining is not None and remaining <= _MIND_WAKE_HORIZON_SECONDS:
             return {"woke": False, "wake_detail": "already waking within 5 minutes"}
         limited = self._wake_rate_limited(sender, dest.username)
         if limited:
@@ -994,6 +1160,7 @@ class MindManager:
             store.set_config("created_at", utcnow_iso())
             store.set_config("loop_enabled", False)
             store.set_config("llm_mode", "auto")
+            store.set_config("auto_wake", True)
             set_messaging_scope(store, "all")
             store.set_state("last_seen_message_id", 0)
             if llm_base_url:

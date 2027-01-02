@@ -21,6 +21,16 @@ from contextlib import contextmanager
 from clock import utcnow_iso
 
 
+def auto_wake_enabled(store) -> bool:
+    """True unless this mind turned automatic wake off. A missing value is on."""
+    value = store.get_config("auto_wake")
+    if value is None:
+        return True
+    if isinstance(value, bool):
+        return value
+    return True
+
+
 def safe_filename(name: str) -> str:
     base = os.path.basename(name or "") or "file"
     base = re.sub(r"[^\w.\- ]+", "_", base, flags=re.UNICODE).strip(" .") or "file"
