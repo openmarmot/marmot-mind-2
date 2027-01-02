@@ -138,6 +138,7 @@ class WakeLoopMatrixTests(unittest.TestCase):
         wake = threading.Event()
         ticks = []
         zero_run = 0
+        slot_errors = []
 
         orig_tick = rt.run_tick
 
@@ -156,12 +157,9 @@ class WakeLoopMatrixTests(unittest.TestCase):
                 }
             )
             for key, stamped in due.items():
-                self.assertNotEqual(
-                    store.get_state(key),
-                    stamped,
-                    f"consumed slot {key} still stored after tick",
-                )
-            if len(ticks) >= _MAX_TICKS:
+                if store.get_state(key) == stamped:
+                    slot_errors.append(key)
+            if slot_errors or len(ticks) >= _MAX_TICKS:
                 stop.set()
             return status, again
 
@@ -174,6 +172,8 @@ class WakeLoopMatrixTests(unittest.TestCase):
                 stop.set()
                 return False
             if timeout <= 0:
+                if len(ticks) >= _MAX_TICKS or slot_errors:
+                    stop.set()
                 return ev.is_set()
             self.clock.advance(timeout)
             return False
@@ -193,6 +193,7 @@ class WakeLoopMatrixTests(unittest.TestCase):
         )
         with mock.patch.object(threading.Event, "wait", fake_wait), post, health:
             rt._loop_body_inner(stop, wake)
+        self.assertEqual(slot_errors, [], "consumed slots were still stored after the tick")
 
         gaps = []
         for prev, cur in zip(ticks, ticks[1:]):
