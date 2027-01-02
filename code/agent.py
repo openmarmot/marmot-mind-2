@@ -491,9 +491,9 @@ def apply_auto_wake_setting(store, enabled: bool) -> bool:
     and no failure retry.
     """
     before = auto_wake_enabled(store)
-    store.set_config("auto_wake", bool(enabled))
     if before == bool(enabled):
         return False
+    store.set_config("auto_wake", bool(enabled))
     adopt_legacy_wake(store)
     if enabled:
         if not store.get_state("planned_wake_after") and not store.get_state("retry_wake_after"):

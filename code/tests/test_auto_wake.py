@@ -391,6 +391,7 @@ class AutoWakeToggleTests(unittest.TestCase):
         self.assertEqual(saved.status_code, 200)
         time.sleep(0.3)
         self.assertEqual(len(self.ticks), before)
+        self.assertIsNone(rt.store.get_config("auto_wake"))
 
     def test_toggle_keeps_an_explicit_plan(self):
         rt = self._start_idle(auto_wake=True)
